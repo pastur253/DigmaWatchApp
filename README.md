@@ -4,6 +4,7 @@
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-brightgreen.svg)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-purple.svg)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4.svg)](https://developer.android.com/jetpack/compose)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Современное открытое Android-приложение для подключения, синхронизации и управления смарт-часами **Digma Smartline D3** (модели D3B / D3S на базе чипа **Telink TLSR8251**).
 
@@ -100,3 +101,9 @@ python scripts/ble_inspector.py
 ./gradlew assembleDebug
 ```
 Готовый APK-файл появится в `app/build/outputs/apk/debug/`.
+
+---
+
+## 📄 Лицензия
+
+Проект распространяется под лицензией **MIT** — подробности см. в файле [`LICENSE`](LICENSE).

@@ -135,4 +135,40 @@ class HealthHistoryAggregationTest {
         assertEquals(30, monthSummary.totalDaysCount)
         assertEquals(3, monthSummary.goalReachedDaysCount)
     }
+
+    @Test
+    fun `calculateSummary ignores future date keys beyond nowMs`() {
+        val calendarNow = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.NOVEMBER, 14, 12, 0, 0)
+        }
+        val points = listOf(
+            com.digma.watchapp.model.DailyActivityPoint("2026-11-14", "14.11", 4000, 150, 3000),
+            com.digma.watchapp.model.DailyActivityPoint("2026-11-20", "20.11", 9000, 400, 7000)
+        )
+        val summary = HealthHistoryStore.calculateSummary(
+            points = points,
+            periodDays = 7,
+            stepGoal = 8000,
+            nowMs = calendarNow.timeInMillis
+        )
+        assertEquals(4000, summary.totalSteps)
+        assertEquals(1, summary.activeDaysCount)
+    }
+
+    @Test
+    fun `midday watch counter reset preserves accumulated daily and hourly steps`() {
+        val existing = HealthHistoryStore.DailyRecord(
+            dateKey = "2026-11-14",
+            lastReportedSteps = 3000,
+            lastWatchSteps = 3000,
+            deltaHourlySteps = mutableMapOf(10 to 3000)
+        )
+        HealthHistoryStore.applyCurrentActivityToRecord(existing, steps = 100, caloriesKcal = 120, distanceMeters = 2000, hour = 14)
+        HealthHistoryStore.applyCurrentActivityToRecord(existing, steps = 250, caloriesKcal = 130, distanceMeters = 2150, hour = 14)
+
+        assertEquals(3250, existing.lastReportedSteps)
+        assertEquals(250, existing.lastWatchSteps)
+        assertEquals(250, existing.deltaHourlySteps[14])
+        assertEquals(3000, existing.deltaHourlySteps[10])
+    }
 }

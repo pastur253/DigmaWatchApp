@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class NotificationCollectorService : NotificationListenerService() {
 
+    private val deduplicator = NotificationRelayPolicy.NotificationDeduplicator()
+
     companion object {
         private const val TAG = "NotifCollector"
 
@@ -102,6 +104,11 @@ class NotificationCollectorService : NotificationListenerService() {
             messagingText = msgText,
             fallbackTitle = appLabel
         ) ?: return
+
+        if (!deduplicator.shouldForward(packageName, forward.type, content.title, content.text)) {
+            app.bleManager.logDiagnostic("Уведомление [$packageName] пропущено: дубликат")
+            return
+        }
 
         Log.d(TAG, "Relaying notification to watch: [$packageName] ${content.title}: ${content.text}")
         app.bleManager.logDiagnostic("Пересылка [$packageName] -> ${forward.type}: ${content.title}")

@@ -575,23 +575,9 @@ fun SettingsScreen(viewModel: WatchViewModel) {
 
                 SettingSwitchRow(
                     title = "24-часовой формат времени",
-                    subtitle = "13:00 вместо 1:00 PM",
+                    subtitle = "13:00 вместо 1:00 PM в расписании приложения",
                     checked = settings.is24HourFormat,
                     onCheckedChange = { viewModel.updateSettings(settings.copy(is24HourFormat = it)) }
-                )
-
-                SettingSwitchRow(
-                    title = "Активация экрана поворотом запястья",
-                    subtitle = "Экран загорается при поднятии руки",
-                    checked = settings.raiseToWake,
-                    onCheckedChange = { viewModel.updateSettings(settings.copy(raiseToWake = it)) }
-                )
-
-                SettingSwitchRow(
-                    title = "Напоминание о разминке",
-                    subtitle = "Вибрация при долгой неподвижности",
-                    checked = settings.sedentaryReminder,
-                    onCheckedChange = { viewModel.updateSettings(settings.copy(sedentaryReminder = it)) }
                 )
             }
         }

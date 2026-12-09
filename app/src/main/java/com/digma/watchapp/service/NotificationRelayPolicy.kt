@@ -35,6 +35,54 @@ object NotificationRelayPolicy {
         val text: String
     )
 
+    class NotificationDeduplicator(
+        private val defaultWindowMs: Long = 5_000L,
+        private val callWindowMs: Long = 10_000L
+    ) {
+        private data class DedupKey(
+            val packageName: String,
+            val type: DigmaProtocolCodec.NotificationType,
+            val title: String,
+            val text: String
+        )
+
+        private val lock = Any()
+        private val recentSent = HashMap<DedupKey, Long>()
+
+        fun shouldForward(
+            packageName: String,
+            type: DigmaProtocolCodec.NotificationType,
+            title: String,
+            text: String,
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            val windowMs = if (type == DigmaProtocolCodec.NotificationType.CALL) {
+                callWindowMs
+            } else {
+                defaultWindowMs
+            }
+            val key = DedupKey(packageName, type, title, text)
+            val pruneThreshold = maxOf(defaultWindowMs, callWindowMs) * 2L
+            synchronized(lock) {
+                if (recentSent.size > 64) {
+                    val iter = recentSent.entries.iterator()
+                    while (iter.hasNext()) {
+                        val entry = iter.next()
+                        if (nowMs - entry.value >= pruneThreshold) {
+                            iter.remove()
+                        }
+                    }
+                }
+                val lastSentMs = recentSent[key]
+                if (lastSentMs != null && (nowMs - lastSentMs) in 0 until windowMs) {
+                    return false
+                }
+                recentSent[key] = nowMs
+                return true
+            }
+        }
+    }
+
     sealed class Decision {
         data class Forward(val type: DigmaProtocolCodec.NotificationType) : Decision()
         data class Skip(val reason: String, val logToDiagnostics: Boolean) : Decision()

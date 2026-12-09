@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ enum class NavigationTab(val title: String, val icon: ImageVector) {
 class MainActivity : ComponentActivity() {
 
     private val viewModel: WatchViewModel by viewModels()
+    private var canInstallPackagesState by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -71,12 +73,13 @@ class MainActivity : ComponentActivity() {
     private val installPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        // Returned from unknown app sources settings
+        canInstallPackagesState = viewModel.canRequestPackageInstalls()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        canInstallPackagesState = viewModel.canRequestPackageInstalls()
         checkAndRequestPermissions()
 
         // Background check for updates on application launch
@@ -91,7 +94,7 @@ class MainActivity : ComponentActivity() {
                 UpdateDialog(
                     state = updateState,
                     currentVersion = viewModel.getCurrentVersionName(),
-                    canInstallPackages = viewModel.canRequestPackageInstalls(),
+                    canInstallPackages = canInstallPackagesState,
                     onDownload = { releaseInfo -> viewModel.startDownload(releaseInfo) },
                     onCancelDownload = { viewModel.cancelDownload() },
                     onInstall = { apkFile ->
@@ -113,6 +116,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        canInstallPackagesState = viewModel.canRequestPackageInstalls()
         if (hasRequiredBlePermissions()) {
             WatchSyncService.start(this)
             DigmaApp.instance.bleManager.connectSavedDeviceIfNeeded()

@@ -197,11 +197,11 @@ object DigmaProtocolCodec {
         body: String,
         maxPayloadBytes: Int = 120
     ): ByteArray {
-        val cleanTitle = title.take(24)
-        val cleanBody = body.take(90)
-
-        val titleBytes = cleanTitle.toByteArray(Charsets.UTF_8)
-        val bodyBytes = cleanBody.toByteArray(Charsets.UTF_8)
+        val effectiveMaxPayload = maxPayloadBytes.coerceIn(3, 255)
+        val maxTitleBytes = minOf(48, (effectiveMaxPayload - 3) / 3).coerceAtLeast(0)
+        val titleBytes = utf8PrefixBytes(title, maxTitleBytes)
+        val maxBodyBytes = (effectiveMaxPayload - 3 - titleBytes.size).coerceAtLeast(0)
+        val bodyBytes = utf8PrefixBytes(body, maxBodyBytes)
 
         val payloadLen = 1 + 1 + titleBytes.size + 1 + bodyBytes.size
         val packet = ByteArray(3 + payloadLen + 1)
@@ -220,6 +220,26 @@ object DigmaProtocolCodec {
 
         packet[packet.size - 1] = calculateChecksum(packet, 1, packet.size - 2)
         return packet
+    }
+
+    private fun utf8PrefixBytes(text: String, maxBytes: Int): ByteArray {
+        if (text.isEmpty() || maxBytes <= 0) return ByteArray(0)
+        var endIndex = 0
+        var byteCount = 0
+        while (endIndex < text.length) {
+            val codePoint = text.codePointAt(endIndex)
+            val charCount = Character.charCount(codePoint)
+            val utf8Len = when {
+                codePoint <= 0x7F -> 1
+                codePoint <= 0x7FF -> 2
+                codePoint <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (byteCount + utf8Len > maxBytes) break
+            byteCount += utf8Len
+            endIndex += charCount
+        }
+        return text.substring(0, endIndex).toByteArray(Charsets.UTF_8)
     }
 
     private val KNOWN_COMMANDS = setOf(

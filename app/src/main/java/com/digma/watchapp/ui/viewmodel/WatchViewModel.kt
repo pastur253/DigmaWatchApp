@@ -163,6 +163,10 @@ class WatchViewModel : ViewModel() {
         bleManager.clearHealthHistory()
     }
 
+    fun refreshHealthHistoryForToday() {
+        bleManager.refreshHealthHistoryForToday()
+    }
+
     fun startScan() {
         bleScanner.startScan()
     }

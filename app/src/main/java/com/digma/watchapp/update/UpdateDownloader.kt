@@ -31,11 +31,16 @@ class UpdateDownloader(private val context: Context) {
             targetDir.mkdirs()
         }
 
-        val safeFileName = releaseInfo.apkFileName.ifBlank {
-            "DigmaWatchApp-${releaseInfo.versionName}.apk"
-        }
+        val safeFileName = sanitizeApkFileName(releaseInfo.apkFileName, releaseInfo.versionName)
+        val targetDirCanonical = targetDir.canonicalPath
         val targetFile = File(targetDir, safeFileName)
         val tempFile = File(targetDir, "$safeFileName.download")
+
+        if (!targetFile.canonicalPath.startsWith(targetDirCanonical + File.separator) ||
+            !tempFile.canonicalPath.startsWith(targetDirCanonical + File.separator)
+        ) {
+            return@withContext DownloadResult.Error("Недопустимый путь для сохранения APK")
+        }
 
         if (targetFile.exists() && releaseInfo.apkSize > 0 && targetFile.length() == releaseInfo.apkSize) {
             Log.d(TAG, "File already downloaded: ${targetFile.absolutePath}")
@@ -51,9 +56,13 @@ class UpdateDownloader(private val context: Context) {
             var currentUrl = releaseInfo.downloadUrl
             var redirectsCount = 0
             val maxRedirects = 10
+            var resolvedOk = false
 
             while (redirectsCount < maxRedirects) {
                 val url = URL(currentUrl)
+                if (!url.protocol.equals("https", ignoreCase = true)) {
+                    return@withContext DownloadResult.Error("Небезопасный URL загрузки (требуется HTTPS)")
+                }
                 connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 15_000
@@ -68,15 +77,24 @@ class UpdateDownloader(private val context: Context) {
                     status == HttpURLConnection.HTTP_SEE_OTHER ||
                     status == 307 || status == 308
                 ) {
-                    val newUrl = connection.getHeaderField("Location")
+                    val location = connection.getHeaderField("Location")?.trim()
                     connection.disconnect()
-                    currentUrl = newUrl
+                    connection = null
+                    if (location.isNullOrEmpty()) {
+                        return@withContext DownloadResult.Error("Пустой заголовок перенаправления")
+                    }
+                    currentUrl = URL(url, location).toString()
                     redirectsCount++
                 } else if (status == HttpURLConnection.HTTP_OK) {
+                    resolvedOk = true
                     break
                 } else {
                     return@withContext DownloadResult.Error("HTTP ошибка при загрузке: $status")
                 }
+            }
+
+            if (!resolvedOk) {
+                return@withContext DownloadResult.Error("Слишком много перенаправлений при загрузке")
             }
 
             val totalBytes = connection?.contentLengthLong ?: releaseInfo.apkSize
@@ -145,5 +163,20 @@ class UpdateDownloader(private val context: Context) {
 
     companion object {
         private const val TAG = "UpdateDownloader"
+
+        internal fun sanitizeApkFileName(rawName: String, fallbackVersion: String): String {
+            val baseName = rawName.substringAfterLast('/').substringAfterLast('\\').trim()
+            val cleaned = baseName
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trimStart('.')
+            if (cleaned.isEmpty()) {
+                val safeVersion = fallbackVersion.trim()
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .trimStart('.')
+                    .ifEmpty { "update" }
+                return "DigmaWatchApp-$safeVersion.apk"
+            }
+            return if (cleaned.lowercase().endsWith(".apk")) cleaned else "$cleaned.apk"
+        }
     }
 }

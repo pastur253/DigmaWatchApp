@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -21,25 +23,41 @@ android {
         }
     }
 
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.exists()) {
+            keystorePropsFile.inputStream().use { load(it) }
+        }
+    }
+
     signingConfigs {
         create("release") {
-            val envPath = System.getenv("KEYSTORE_PATH")
+            val envPath = System.getenv("KEYSTORE_PATH")?.takeUnless { it.isBlank() }
+                ?: keystoreProps.getProperty("storeFile")?.takeUnless { it.isBlank() }
             val keystoreFile = when {
                 !envPath.isNullOrBlank() && file(envPath).exists() -> file(envPath)
                 !envPath.isNullOrBlank() && rootProject.file(envPath).exists() -> rootProject.file(envPath)
-                file("release.jks").exists() -> file("release.jks")
-                rootProject.file("keystore/release.jks").exists() -> rootProject.file("keystore/release.jks")
                 else -> null
             }
+            val resolvedStorePassword = System.getenv("KEYSTORE_PASSWORD")
+                ?.takeUnless { it.isBlank() || it == "true" }
+                ?: keystoreProps.getProperty("storePassword")?.takeUnless { it.isBlank() }
+            val resolvedKeyAlias = System.getenv("KEY_ALIAS")
+                ?.takeUnless { it.isBlank() || it == "true" }
+                ?: keystoreProps.getProperty("keyAlias")?.takeUnless { it.isBlank() }
+            val resolvedKeyPassword = System.getenv("KEY_PASSWORD")
+                ?.takeUnless { it.isBlank() || it == "true" }
+                ?: keystoreProps.getProperty("keyPassword")?.takeUnless { it.isBlank() }
 
-            if (keystoreFile != null && keystoreFile.exists()) {
+            if (keystoreFile != null && keystoreFile.exists() &&
+                !resolvedStorePassword.isNullOrBlank() &&
+                !resolvedKeyAlias.isNullOrBlank() &&
+                !resolvedKeyPassword.isNullOrBlank()
+            ) {
                 storeFile = keystoreFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                    ?.takeUnless { it.isBlank() || it == "true" } ?: "digma_release_2026"
-                keyAlias = System.getenv("KEY_ALIAS")
-                    ?.takeUnless { it.isBlank() || it == "true" } ?: "digma-key"
-                keyPassword = System.getenv("KEY_PASSWORD")
-                    ?.takeUnless { it.isBlank() || it == "true" } ?: "digma_release_2026"
+                storePassword = resolvedStorePassword
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPassword
             } else {
                 initWith(getByName("debug"))
             }
@@ -48,7 +66,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -56,7 +75,9 @@ android {
             )
         }
         debug {
-            signingConfig = signingConfigs.getByName("release")
+            if (keystoreProps.getProperty("signDebugWithRelease") == "true") {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -80,7 +101,7 @@ android {
     }
 
     lint {
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
         abortOnError = false
     }
 }

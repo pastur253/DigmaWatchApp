@@ -142,29 +142,6 @@ class UpdateChecker(private val context: Context) {
         }
     }
 
-    private fun cleanVersion(version: String): String {
-        return version.trim()
-            .removePrefix("v")
-            .removePrefix("V")
-            .split("-")[0]
-            .split("+")[0]
-    }
-
-    private fun compareVersions(v1: String, v2: String): Int {
-        val parts1 = v1.split(".").mapNotNull { it.toIntOrNull() }
-        val parts2 = v2.split(".").mapNotNull { it.toIntOrNull() }
-
-        val maxLen = maxOf(parts1.size, parts2.size)
-        for (i in 0 until maxLen) {
-            val p1 = parts1.getOrElse(i) { 0 }
-            val p2 = parts2.getOrElse(i) { 0 }
-            if (p1 != p2) {
-                return p1.compareTo(p2)
-            }
-        }
-        return 0
-    }
-
     sealed interface CheckResult {
         data class NewVersionAvailable(val releaseInfo: ReleaseInfo) : CheckResult
         data class UpToDate(val currentVersion: String) : CheckResult
@@ -176,5 +153,28 @@ class UpdateChecker(private val context: Context) {
 
     companion object {
         private const val TAG = "UpdateChecker"
+
+        internal fun cleanVersion(version: String): String {
+            return version.trim()
+                .removePrefix("v")
+                .removePrefix("V")
+                .split("-")[0]
+                .split("+")[0]
+        }
+
+        internal fun compareVersions(v1: String, v2: String): Int {
+            val parts1 = v1.split(".").mapNotNull { it.toIntOrNull() }
+            val parts2 = v2.split(".").mapNotNull { it.toIntOrNull() }
+
+            val maxLen = maxOf(parts1.size, parts2.size)
+            for (i in 0 until maxLen) {
+                val p1 = parts1.getOrElse(i) { 0 }
+                val p2 = parts2.getOrElse(i) { 0 }
+                if (p1 != p2) {
+                    return p1.compareTo(p2)
+                }
+            }
+            return 0
+        }
     }
 }

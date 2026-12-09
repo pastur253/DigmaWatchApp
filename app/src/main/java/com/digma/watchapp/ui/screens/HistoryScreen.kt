@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -28,6 +27,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -37,7 +37,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +77,34 @@ fun HistoryScreen(viewModel: WatchViewModel) {
     val allDailyActivity by viewModel.allDailyActivity.collectAsState()
     val scrollState = rememberScrollState()
     val isConnected = connectionState is BleConnectionState.Connected
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshHealthHistoryForToday()
+    }
+
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            title = { Text("Очистить историю?") },
+            text = { Text("Все сохранённые замеры пульса и статистика шагов за последние 60 дней будут безвозвратно удалены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearHealthHistory()
+                        showClearConfirmDialog = false
+                    }
+                ) {
+                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
 
     var selectedPeriod by remember { mutableStateOf(SummaryPeriod.WEEK) }
     val activitySummary = remember(allDailyActivity, selectedPeriod, metrics.stepGoal) {
@@ -115,7 +145,7 @@ fun HistoryScreen(viewModel: WatchViewModel) {
                     }
                 }
                 if (heartRateHistory.isNotEmpty() || allDailyActivity.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.clearHealthHistory() }) {
+                    IconButton(onClick = { showClearConfirmDialog = true }) {
                         Icon(
                             Icons.Default.DeleteOutline,
                             contentDescription = "Очистить историю",
@@ -177,13 +207,6 @@ fun HistoryScreen(viewModel: WatchViewModel) {
                     tint = HeartRateRed,
                     title = "Последний замер пульса",
                     value = if (metrics.heartRateBpm > 0) "${metrics.heartRateBpm} уд/мин" else "Нет данных"
-                )
-
-                HistoryMetricRow(
-                    icon = Icons.Default.Bedtime,
-                    tint = PrimaryCyan,
-                    title = "Мониторинг сна",
-                    value = "Фазы: глубокий / легкий сон"
                 )
             }
         }

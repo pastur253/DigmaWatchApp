@@ -7,6 +7,8 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.digma.watchapp.model.WatchDevice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,9 +16,15 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class BleScanner(private val context: Context) {
 
+    companion object {
+        private const val SCAN_TIMEOUT_MS = 20_000L
+    }
+
     private val bluetoothManager: BluetoothManager? =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager?.adapter
+    private val handler = Handler(Looper.getMainLooper())
+    private val stopScanRunnable = Runnable { stopScan() }
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -57,6 +65,7 @@ class BleScanner(private val context: Context) {
         }
 
         override fun onScanFailed(errorCode: Int) {
+            handler.removeCallbacks(stopScanRunnable)
             _isScanning.value = false
         }
     }
@@ -75,13 +84,17 @@ class BleScanner(private val context: Context) {
 
         try {
             scanner.startScan(null, settings, scanCallback)
+            handler.removeCallbacks(stopScanRunnable)
+            handler.postDelayed(stopScanRunnable, SCAN_TIMEOUT_MS)
         } catch (e: SecurityException) {
+            handler.removeCallbacks(stopScanRunnable)
             _isScanning.value = false
         }
     }
 
     @SuppressLint("MissingPermission")
     fun stopScan() {
+        handler.removeCallbacks(stopScanRunnable)
         val scanner = bluetoothAdapter?.bluetoothLeScanner ?: return
         if (!_isScanning.value) return
 

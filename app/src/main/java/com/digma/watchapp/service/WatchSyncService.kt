@@ -6,16 +6,26 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import com.digma.watchapp.DigmaApp
 import com.digma.watchapp.R
 import com.digma.watchapp.ble.BleConnectionState
+import com.digma.watchapp.protocol.DigmaProtocolCodec
 import com.digma.watchapp.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
@@ -41,7 +51,7 @@ class WatchSyncService : Service() {
         }
     }
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var syncJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -64,7 +74,10 @@ class WatchSyncService : Service() {
     }
 
     private fun observeConnectionAndSync() {
-        syncJob?.cancel()
+        if (syncJob?.isActive == true) {
+            DigmaApp.instance.bleManager.connectSavedDeviceIfNeeded()
+            return
+        }
         syncJob = serviceScope.launch {
             val bleManager = DigmaApp.instance.bleManager
             bleManager.connectSavedDeviceIfNeeded()
@@ -92,6 +105,14 @@ class WatchSyncService : Service() {
                 }
             }
 
+            launch {
+                bleManager.incomingEvents.collect { packet ->
+                    if (packet is DigmaProtocolCodec.IncomingPacket.WatchEvent) {
+                        handleWatchAction(packet.action)
+                    }
+                }
+            }
+
             // Reconnect watchdog every 60s when saved watch is disconnected
             launch {
                 while (isActive) {
@@ -111,6 +132,69 @@ class WatchSyncService : Service() {
                     bleManager.syncAll()
                 }
             }
+        }
+    }
+
+    private fun handleWatchAction(action: DigmaProtocolCodec.WatchAction) {
+        val bleManager = DigmaApp.instance.bleManager
+        when (action) {
+            DigmaProtocolCodec.WatchAction.FIND_PHONE -> {
+                bleManager.logDiagnostic("Событие с часов: Поиск телефона")
+                triggerFindPhoneAlert()
+            }
+            DigmaProtocolCodec.WatchAction.MUSIC_PLAY_PAUSE -> {
+                bleManager.logDiagnostic("Событие с часов: Музыка Play/Pause")
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            }
+            DigmaProtocolCodec.WatchAction.MUSIC_NEXT -> {
+                bleManager.logDiagnostic("Событие с часов: Следующий трек")
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            }
+            DigmaProtocolCodec.WatchAction.MUSIC_PREV -> {
+                bleManager.logDiagnostic("Событие с часов: Предыдущий трек")
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            }
+            DigmaProtocolCodec.WatchAction.CAMERA_SHUTTER,
+            DigmaProtocolCodec.WatchAction.UNKNOWN -> Unit
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun triggerFindPhoneAlert() {
+        try {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                val pattern = longArrayOf(0L, 350L, 200L, 350L, 200L, 350L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    vibrator.vibrate(pattern, -1)
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            if (uri != null) {
+                RingtoneManager.getRingtone(applicationContext, uri)?.play()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val eventTime = SystemClock.uptimeMillis()
+            audioManager.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0))
+        } catch (_: Exception) {
         }
     }
 
@@ -140,6 +224,7 @@ class WatchSyncService : Service() {
 
     override fun onDestroy() {
         syncJob?.cancel()
+        serviceScope.cancel()
         super.onDestroy()
     }
 }

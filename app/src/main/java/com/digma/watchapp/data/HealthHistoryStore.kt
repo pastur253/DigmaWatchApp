@@ -107,25 +107,13 @@ class HealthHistoryStore(context: Context) {
             val hour = hourOfDay(timestampMs)
             val existing = dailyMap[dateKey] ?: DailyRecord(dateKey = dateKey)
 
-            val delta = when {
-                steps > existing.lastReportedSteps -> steps - existing.lastReportedSteps
-                steps < existing.lastReportedSteps && steps > 0 -> {
-                    // Watch counter reset (e.g. new session/reboot) while date stayed the same.
-                    0
-                }
-                else -> 0
-            }
-
-            if (delta > 0) {
-                existing.deltaHourlySteps[hour] = (existing.deltaHourlySteps[hour] ?: 0) + delta
-            }
-
-            existing.lastReportedSteps = maxOf(existing.lastReportedSteps, steps)
-            if (steps < existing.lastReportedSteps && existing.deltaHourlySteps.isEmpty() && steps > 0) {
-                existing.deltaHourlySteps[hour] = steps
-            }
-            existing.caloriesKcal = maxOf(existing.caloriesKcal, caloriesKcal.coerceAtLeast(0))
-            existing.distanceMeters = maxOf(existing.distanceMeters, distanceMeters.coerceAtLeast(0))
+            applyCurrentActivityToRecord(
+                record = existing,
+                steps = steps,
+                caloriesKcal = caloriesKcal,
+                distanceMeters = distanceMeters,
+                hour = hour
+            )
 
             dailyMap[dateKey] = existing
             trimDailyMapLocked()
@@ -163,6 +151,12 @@ class HealthHistoryStore(context: Context) {
             hrSamples.clear()
             dailyMap.clear()
             prefs.edit().clear().apply()
+            publishFlowsLocked()
+        }
+    }
+
+    fun refreshTodayView() {
+        synchronized(lock) {
             publishFlowsLocked()
         }
     }
@@ -222,9 +216,11 @@ class HealthHistoryStore(context: Context) {
                     val obj = arr.getJSONObject(i)
                     val dateKey = obj.optString("d", "")
                     if (dateKey.isBlank()) continue
+                    val lastReported = obj.optInt("s", 0)
                     val record = DailyRecord(
                         dateKey = dateKey,
-                        lastReportedSteps = obj.optInt("s", 0),
+                        lastReportedSteps = lastReported,
+                        lastWatchSteps = if (obj.has("w")) obj.optInt("w", 0) else lastReported,
                         caloriesKcal = obj.optInt("c", 0),
                         distanceMeters = obj.optInt("m", 0)
                     )
@@ -269,6 +265,7 @@ class HealthHistoryStore(context: Context) {
                 JSONObject()
                     .put("d", record.dateKey)
                     .put("s", record.lastReportedSteps)
+                    .put("w", record.lastWatchSteps)
                     .put("c", record.caloriesKcal)
                     .put("m", record.distanceMeters)
                     .put("dh", dh)
@@ -281,6 +278,7 @@ class HealthHistoryStore(context: Context) {
     internal data class DailyRecord(
         val dateKey: String,
         var lastReportedSteps: Int = 0,
+        var lastWatchSteps: Int = 0,
         var caloriesKcal: Int = 0,
         var distanceMeters: Int = 0,
         val deltaHourlySteps: MutableMap<Int, Int> = mutableMapOf(),
@@ -295,6 +293,33 @@ class HealthHistoryStore(context: Context) {
         private const val MAX_RETENTION_DAYS = 60
         private const val DAY_MS = 24 * 60 * 60 * 1000L
         private const val HR_DEDUP_WINDOW_MS = 15_000L
+
+        internal fun applyCurrentActivityToRecord(
+            record: DailyRecord,
+            steps: Int,
+            caloriesKcal: Int,
+            distanceMeters: Int,
+            hour: Int
+        ) {
+            val delta = when {
+                steps >= record.lastWatchSteps -> steps - record.lastWatchSteps
+                steps < record.lastWatchSteps && steps > 0 -> {
+                    // Watch counter reset (e.g. battery drain/reboot) while date stayed the same.
+                    steps
+                }
+                else -> 0
+            }
+
+            if (delta > 0) {
+                record.deltaHourlySteps[hour] = (record.deltaHourlySteps[hour] ?: 0) + delta
+                record.lastReportedSteps += delta
+            }
+
+            record.lastReportedSteps = maxOf(record.lastReportedSteps, steps)
+            record.lastWatchSteps = steps
+            record.caloriesKcal = maxOf(record.caloriesKcal, caloriesKcal.coerceAtLeast(0))
+            record.distanceMeters = maxOf(record.distanceMeters, distanceMeters.coerceAtLeast(0))
+        }
 
         internal fun buildHourlyPoints(record: DailyRecord?): List<HourlyActivityPoint> {
             val bucketHourly = IntArray(24)
@@ -360,7 +385,8 @@ class HealthHistoryStore(context: Context) {
             nowMs: Long = System.currentTimeMillis()
         ): ActivityPeriodSummary {
             val cutoffDateKey = formatDateKey(nowMs - (periodDays - 1) * DAY_MS)
-            val periodPoints = points.filter { it.dateKey >= cutoffDateKey }
+            val todayDateKey = formatDateKey(nowMs)
+            val periodPoints = points.filter { it.dateKey >= cutoffDateKey && it.dateKey <= todayDateKey }
 
             val totalSteps = periodPoints.sumOf { it.steps }
             val totalCalories = periodPoints.sumOf { it.caloriesKcal }

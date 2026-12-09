@@ -170,4 +170,28 @@ class DigmaProtocolCodecTest {
         assertEquals(0x09.toByte(), pkt[2])
         assertEquals(0x90.toByte(), pkt[3])
     }
+
+    @Test
+    fun testBuildNotificationPacketRespectsMaxPayloadBytes() {
+        val longTitle = "Длинный заголовок уведомления из телеграма"
+        val longBody = "Очень длинный русский текст уведомления, который должен безопасно обрезаться по границе UTF-8 без превышения лимита."
+        val maxPayload = 32
+        val packet = DigmaProtocolCodec.buildNotificationPacket(
+            type = DigmaProtocolCodec.NotificationType.APP_MESSAGE,
+            title = longTitle,
+            body = longBody,
+            maxPayloadBytes = maxPayload
+        )
+
+        val payloadLen = packet[2].toInt() and 0xFF
+        assertTrue(payloadLen <= maxPayload)
+        assertEquals(3 + payloadLen + 1, packet.size)
+
+        val titleLen = packet[4].toInt() and 0xFF
+        val bodyLen = packet[5 + titleLen].toInt() and 0xFF
+        val decodedTitle = String(packet, 5, titleLen, Charsets.UTF_8)
+        val decodedBody = String(packet, 6 + titleLen, bodyLen, Charsets.UTF_8)
+        assertTrue(!decodedTitle.contains('\uFFFD'))
+        assertTrue(!decodedBody.contains('\uFFFD'))
+    }
 }

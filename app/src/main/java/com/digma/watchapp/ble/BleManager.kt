@@ -164,6 +164,8 @@ class BleManager(private val context: Context) {
     private var pendingCharWrite: CompletableDeferred<Int>? = null
     @Volatile
     private var pendingCharRead: CompletableDeferred<Pair<Int, ByteArray?>>? = null
+    @Volatile
+    private var pendingMtuRequest: CompletableDeferred<Int>? = null
 
     private val _connectionState = MutableStateFlow<BleConnectionState>(BleConnectionState.Disconnected)
     val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
@@ -243,6 +245,10 @@ class BleManager(private val context: Context) {
 
     fun clearHealthHistory() {
         historyStore.clearAll()
+    }
+
+    fun refreshHealthHistoryForToday() {
+        historyStore.refreshTodayView()
     }
 
     private var notificationUidCounter = 1
@@ -477,6 +483,11 @@ class BleManager(private val context: Context) {
 
                 if (gen != connectionGeneration || activeGatt !== gatt) return@launch
 
+                if (effectiveProtocol() == WatchProtocolMode.AB_LEGACY) {
+                    requestMtuIfLegacy(gatt)
+                    if (gen != connectionGeneration || activeGatt !== gatt) return@launch
+                }
+
                 readStandardBatteryIfAvailable(gatt)
 
                 if (gen != connectionGeneration || activeGatt !== gatt) return@launch
@@ -548,6 +559,11 @@ class BleManager(private val context: Context) {
             val char = characteristic ?: return
             val data = char.value ?: return
             handleIncomingData(char.uuid, data)
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt?, mtu: Int, status: Int) {
+            logDiagnostic("onMtuChanged: mtu=$mtu, status=$status")
+            pendingMtuRequest?.complete(if (status == BluetoothGatt.GATT_SUCCESS) mtu else -1)
         }
     }
 
@@ -921,6 +937,8 @@ class BleManager(private val context: Context) {
         pendingCharWrite = null
         pendingCharRead?.cancel()
         pendingCharRead = null
+        pendingMtuRequest?.cancel()
+        pendingMtuRequest = null
         activeGatt = null
         writeCharacteristic = null
         notifyCharacteristic = null
@@ -1202,6 +1220,26 @@ class BleManager(private val context: Context) {
             return@withLock false
         }
         return@withLock callbackStatus == BluetoothGatt.GATT_SUCCESS
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestMtuIfLegacy(gatt: BluetoothGatt) {
+        writeMutex.withLock {
+            val deferred = CompletableDeferred<Int>()
+            pendingMtuRequest = deferred
+            val started = try {
+                gatt.requestMtu(247)
+            } catch (e: Exception) {
+                logDiagnostic("Исключение requestMtu: ${e.localizedMessage}")
+                false
+            }
+            if (!started) {
+                pendingMtuRequest = null
+                return@withLock
+            }
+            withTimeoutOrNull(GATT_OP_TIMEOUT_MS) { deferred.await() }
+            pendingMtuRequest = null
+        }
     }
 
     @SuppressLint("MissingPermission")

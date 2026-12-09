@@ -186,4 +186,24 @@ class NotificationRelayPolicyTest {
             daytime
         )
     }
+
+    @Test
+    fun `deduplicator suppresses identical reposts within window and allows after expiry`() {
+        val deduplicator = NotificationRelayPolicy.NotificationDeduplicator(
+            defaultWindowMs = 5_000L,
+            callWindowMs = 10_000L
+        )
+        val pkg = "org.telegram.messenger"
+        val type = DigmaProtocolCodec.NotificationType.APP_MESSAGE
+
+        assertTrue(deduplicator.shouldForward(pkg, type, "Иван", "Привет", nowMs = 1_000L))
+        org.junit.Assert.assertFalse(deduplicator.shouldForward(pkg, type, "Иван", "Привет", nowMs = 3_000L))
+        assertTrue(deduplicator.shouldForward(pkg, type, "Иван", "Новое сообщение", nowMs = 3_500L))
+        assertTrue(deduplicator.shouldForward(pkg, type, "Иван", "Привет", nowMs = 6_500L))
+
+        val callType = DigmaProtocolCodec.NotificationType.CALL
+        assertTrue(deduplicator.shouldForward("com.android.dialer", callType, "Мама", "Входящий вызов", nowMs = 10_000L))
+        org.junit.Assert.assertFalse(deduplicator.shouldForward("com.android.dialer", callType, "Мама", "Входящий вызов", nowMs = 18_000L))
+        assertTrue(deduplicator.shouldForward("com.android.dialer", callType, "Мама", "Входящий вызов", nowMs = 21_000L))
+    }
 }
