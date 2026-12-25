@@ -64,7 +64,12 @@ fun UpdateDialog(
     onDismiss: (ignoreVersion: Boolean) -> Unit,
     onRetry: () -> Unit
 ) {
-    if (state is UpdateState.Idle) return
+    if (state is UpdateState.Idle ||
+        (state is UpdateState.Checking && !state.isManualCheck) ||
+        (state is UpdateState.NotAvailable && !state.isManualCheck)
+    ) {
+        return
+    }
 
     val context = LocalContext.current
 

@@ -1,6 +1,6 @@
 package com.digma.watchapp.model
 
-import android.graphics.drawable.Drawable
+import androidx.compose.ui.graphics.ImageBitmap
 
 data class WatchDevice(
     val name: String,
@@ -23,9 +23,6 @@ data class HealthMetrics(
 
 data class WatchSettings(
     val is24HourFormat: Boolean = true,
-    val raiseToWake: Boolean = true,
-    val sedentaryReminder: Boolean = false,
-    val vibrationEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val forwardCalls: Boolean = true,
     val forwardSms: Boolean = true,
@@ -75,14 +72,7 @@ data class ActivityPeriodSummary(
 data class AppItem(
     val packageName: String,
     val appName: String,
-    val icon: Drawable? = null
-)
-
-data class ActivityHistoryItem(
-    val timestamp: Long,
-    val steps: Int,
-    val heartRate: Int,
-    val calories: Int
+    val icon: ImageBitmap? = null
 )
 
 data class HeartRateSample(

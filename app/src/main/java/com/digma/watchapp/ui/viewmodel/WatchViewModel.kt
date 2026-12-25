@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.digma.watchapp.DigmaApp
@@ -68,6 +70,8 @@ class WatchViewModel : ViewModel() {
     private val _isLoadingApps = MutableStateFlow(false)
     val isLoadingApps: StateFlow<Boolean> = _isLoadingApps.asStateFlow()
 
+    private var hasAutoCheckedUpdates = false
+
     fun getActivitySummary(period: SummaryPeriod, stepGoal: Int): ActivityPeriodSummary {
         return bleManager.getActivitySummary(period, stepGoal)
     }
@@ -90,7 +94,11 @@ class WatchViewModel : ViewModel() {
                     val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
                     if (pkg == app.packageName) return@mapNotNull null
                     val label = ri.loadLabel(pm)?.toString() ?: pkg
-                    val icon = try { ri.loadIcon(pm) } catch (_: Exception) { null }
+                    val icon = try {
+                        ri.loadIcon(pm)?.toBitmap(width = 72, height = 72)?.asImageBitmap()
+                    } catch (_: Exception) {
+                        null
+                    }
                     AppItem(packageName = pkg, appName = label, icon = icon)
                 }.distinctBy { it.packageName }
                     .sortedBy { it.appName.lowercase() }
@@ -243,6 +251,12 @@ class WatchViewModel : ViewModel() {
     }
 
     // --- Update methods ---
+    fun checkForUpdatesIfNeeded() {
+        if (hasAutoCheckedUpdates) return
+        hasAutoCheckedUpdates = true
+        updateManager.checkForUpdates(isManual = false)
+    }
+
     fun checkForUpdates(isManual: Boolean) {
         updateManager.checkForUpdates(isManual = isManual)
     }

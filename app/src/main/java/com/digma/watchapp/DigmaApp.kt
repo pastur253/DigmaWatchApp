@@ -20,9 +20,6 @@ class DigmaApp : Application() {
         const val CHANNEL_SYNC_SERVICE = "digma_watch_sync"
         private const val PREFS_SETTINGS = "digma_watch_settings"
         private const val KEY_24H = "is_24h"
-        private const val KEY_RAISE_TO_WAKE = "raise_to_wake"
-        private const val KEY_SEDENTARY = "sedentary_reminder"
-        private const val KEY_VIBRATION = "vibration_enabled"
         private const val KEY_NOTIFICATIONS = "notifications_enabled"
         private const val KEY_CALLS = "forward_calls"
         private const val KEY_SMS = "forward_sms"
@@ -90,9 +87,6 @@ class DigmaApp : Application() {
             ?: defaults.allowedPackages
         return WatchSettings(
             is24HourFormat = prefs.getBoolean(KEY_24H, defaults.is24HourFormat),
-            raiseToWake = prefs.getBoolean(KEY_RAISE_TO_WAKE, defaults.raiseToWake),
-            sedentaryReminder = prefs.getBoolean(KEY_SEDENTARY, defaults.sedentaryReminder),
-            vibrationEnabled = prefs.getBoolean(KEY_VIBRATION, defaults.vibrationEnabled),
             notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS, defaults.notificationsEnabled),
             forwardCalls = prefs.getBoolean(KEY_CALLS, defaults.forwardCalls),
             forwardSms = prefs.getBoolean(KEY_SMS, defaults.forwardSms),
@@ -111,9 +105,6 @@ class DigmaApp : Application() {
         getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_24H, settings.is24HourFormat)
-            .putBoolean(KEY_RAISE_TO_WAKE, settings.raiseToWake)
-            .putBoolean(KEY_SEDENTARY, settings.sedentaryReminder)
-            .putBoolean(KEY_VIBRATION, settings.vibrationEnabled)
             .putBoolean(KEY_NOTIFICATIONS, settings.notificationsEnabled)
             .putBoolean(KEY_CALLS, settings.forwardCalls)
             .putBoolean(KEY_SMS, settings.forwardSms)

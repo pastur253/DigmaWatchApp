@@ -47,10 +47,14 @@ import com.digma.watchapp.model.HourlyActivityPoint
 import com.digma.watchapp.ui.theme.HeartRateRed
 import com.digma.watchapp.ui.theme.PrimaryCyan
 import com.digma.watchapp.ui.theme.StepsOrange
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private val HR_FULL_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+private val HR_SHORT_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 private enum class ActivityChartRange(val title: String) {
     HOURLY("По часам"),
@@ -350,9 +354,11 @@ fun HeartRateChartCard(
 
                 val safeIdx = selectedIndex.coerceIn(0, recentSamples.lastIndex)
                 val selectedSample = recentSamples[safeIdx]
-                val timeFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+                val formattedTime = Instant.ofEpochMilli(selectedSample.timestampMs)
+                    .atZone(ZoneId.systemDefault())
+                    .format(HR_FULL_TIME_FORMATTER)
                 Text(
-                    text = "${timeFormat.format(Date(selectedSample.timestampMs))}  •  ${selectedSample.bpm} уд/мин",
+                    text = "$formattedTime  •  ${selectedSample.bpm} уд/мин",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = HeartRateRed
@@ -471,15 +477,20 @@ fun HeartRateChartCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val shortFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+                    val firstTime = Instant.ofEpochMilli(recentSamples.first().timestampMs)
+                        .atZone(ZoneId.systemDefault())
+                        .format(HR_SHORT_TIME_FORMATTER)
+                    val lastTime = Instant.ofEpochMilli(recentSamples.last().timestampMs)
+                        .atZone(ZoneId.systemDefault())
+                        .format(HR_SHORT_TIME_FORMATTER)
                     Text(
-                        text = shortFmt.format(Date(recentSamples.first().timestampMs)),
+                        text = firstTime,
                         fontSize = 10.sp,
                         color = labelColor
                     )
                     Text(text = "$yMin уд/мин", fontSize = 10.sp, color = labelColor)
                     Text(
-                        text = shortFmt.format(Date(recentSamples.last().timestampMs)),
+                        text = lastTime,
                         fontSize = 10.sp,
                         color = labelColor
                     )

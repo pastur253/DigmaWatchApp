@@ -52,10 +52,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 enum class WatchProtocolMode(val label: String) {
     AUTO("Авто"),
@@ -74,6 +76,7 @@ class BleManager(private val context: Context) {
         private const val SCAN_WAKEUP_TIMEOUT_MS = 4_000L
         private const val MAX_FAILED_KEEPALIVES = 3
         private val RECONNECT_DELAYS_MS = longArrayOf(1_500L, 3_000L, 6_000L, 12_000L, 20_000L, 30_000L)
+        private val LOG_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
 
         private const val PREFS_BLE = "digma_ble_prefs"
         private const val KEY_SAVED_ADDRESS = "saved_device_address"
@@ -158,14 +161,10 @@ class BleManager(private val context: Context) {
     @Volatile
     private var manualDisconnect = blePrefs.getBoolean(KEY_MANUAL_DISCONNECT, false)
 
-    @Volatile
-    private var pendingDescriptorWrite: CompletableDeferred<Int>? = null
-    @Volatile
-    private var pendingCharWrite: CompletableDeferred<Int>? = null
-    @Volatile
-    private var pendingCharRead: CompletableDeferred<Pair<Int, ByteArray?>>? = null
-    @Volatile
-    private var pendingMtuRequest: CompletableDeferred<Int>? = null
+    private val pendingDescriptorWrite = AtomicReference<CompletableDeferred<Int>?>(null)
+    private val pendingCharWrite = AtomicReference<CompletableDeferred<Int>?>(null)
+    private val pendingCharRead = AtomicReference<CompletableDeferred<Pair<Int, ByteArray?>>?>(null)
+    private val pendingMtuRequest = AtomicReference<CompletableDeferred<Int>?>(null)
 
     private val _connectionState = MutableStateFlow<BleConnectionState>(BleConnectionState.Disconnected)
     val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
@@ -251,14 +250,14 @@ class BleManager(private val context: Context) {
         historyStore.refreshTodayView()
     }
 
-    private var notificationUidCounter = 1
+    private val notificationUidCounter = AtomicInteger(1)
 
     init {
         ContextCompat.registerReceiver(
             context,
             btStateReceiver,
             IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
-            ContextCompat.RECEIVER_EXPORTED
+            ContextCompat.RECEIVER_NOT_EXPORTED
         )
         scope.launch {
             for ((gen, action) in commandQueue) {
@@ -329,7 +328,7 @@ class BleManager(private val context: Context) {
     }
 
     fun logDiagnostic(message: String) {
-        val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(Date())
+        val time = LocalTime.now().format(LOG_TIME_FORMATTER)
         val entry = "[$time] $message"
         Log.d(TAG, entry)
         synchronized(logLock) {
@@ -510,7 +509,7 @@ class BleManager(private val context: Context) {
             val text = "onDescriptorWrite [${descriptor?.characteristic?.uuid}]: status=$status (${if (status == 0) "Успешно" else "Ошибка"})"
             logDiagnostic(text)
             appendGattSummary(text)
-            pendingDescriptorWrite?.complete(status)
+            pendingDescriptorWrite.getAndSet(null)?.complete(status)
         }
 
         override fun onCharacteristicWrite(
@@ -520,7 +519,7 @@ class BleManager(private val context: Context) {
         ) {
             val success = status == BluetoothGatt.GATT_SUCCESS
             logDiagnostic("onCharacteristicWrite [${characteristic?.uuid}]: status=$status (${if (success) "Успешно" else "Сбой $status"})")
-            pendingCharWrite?.complete(status)
+            pendingCharWrite.getAndSet(null)?.complete(status)
         }
 
         override fun onCharacteristicRead(
@@ -529,7 +528,7 @@ class BleManager(private val context: Context) {
             value: ByteArray,
             status: Int
         ) {
-            pendingCharRead?.complete(status to value)
+            pendingCharRead.getAndSet(null)?.complete(status to value)
         }
 
         @Deprecated("Deprecated for API 33")
@@ -539,7 +538,7 @@ class BleManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic?,
             status: Int
         ) {
-            pendingCharRead?.complete(status to characteristic?.value)
+            pendingCharRead.getAndSet(null)?.complete(status to characteristic?.value)
         }
 
         override fun onCharacteristicChanged(
@@ -563,7 +562,7 @@ class BleManager(private val context: Context) {
 
         override fun onMtuChanged(gatt: BluetoothGatt?, mtu: Int, status: Int) {
             logDiagnostic("onMtuChanged: mtu=$mtu, status=$status")
-            pendingMtuRequest?.complete(if (status == BluetoothGatt.GATT_SUCCESS) mtu else -1)
+            pendingMtuRequest.getAndSet(null)?.complete(if (status == BluetoothGatt.GATT_SUCCESS) mtu else -1)
         }
     }
 
@@ -931,14 +930,10 @@ class BleManager(private val context: Context) {
         receivedHrSampleInCurrentSession = false
         confirmedThreeByteSportLayout = null
         lastStepCounterRefreshMs = 0L
-        pendingDescriptorWrite?.cancel()
-        pendingDescriptorWrite = null
-        pendingCharWrite?.cancel()
-        pendingCharWrite = null
-        pendingCharRead?.cancel()
-        pendingCharRead = null
-        pendingMtuRequest?.cancel()
-        pendingMtuRequest = null
+        pendingDescriptorWrite.getAndSet(null)?.cancel()
+        pendingCharWrite.getAndSet(null)?.cancel()
+        pendingCharRead.getAndSet(null)?.cancel()
+        pendingMtuRequest.getAndSet(null)?.cancel()
         activeGatt = null
         writeCharacteristic = null
         notifyCharacteristic = null
@@ -1189,7 +1184,7 @@ class BleManager(private val context: Context) {
         }
 
         val deferred = CompletableDeferred<Int>()
-        pendingDescriptorWrite = deferred
+        pendingDescriptorWrite.set(deferred)
 
         val writeInitiated = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1208,13 +1203,13 @@ class BleManager(private val context: Context) {
         }
 
         if (!writeInitiated) {
-            pendingDescriptorWrite = null
+            pendingDescriptorWrite.compareAndSet(deferred, null)
             return@withLock false
         }
 
         val callbackStatus = withTimeoutOrNull(GATT_OP_TIMEOUT_MS) { deferred.await() }
         if (callbackStatus == null) {
-            pendingDescriptorWrite = null
+            pendingDescriptorWrite.compareAndSet(deferred, null)
             logDiagnostic("Таймаут ожидания onDescriptorWrite (${GATT_OP_TIMEOUT_MS}ms), продолжаем...")
             appendGattSummary("onDescriptorWrite timeout after ${GATT_OP_TIMEOUT_MS}ms")
             return@withLock false
@@ -1226,7 +1221,7 @@ class BleManager(private val context: Context) {
     private suspend fun requestMtuIfLegacy(gatt: BluetoothGatt) {
         writeMutex.withLock {
             val deferred = CompletableDeferred<Int>()
-            pendingMtuRequest = deferred
+            pendingMtuRequest.set(deferred)
             val started = try {
                 gatt.requestMtu(247)
             } catch (e: Exception) {
@@ -1234,11 +1229,11 @@ class BleManager(private val context: Context) {
                 false
             }
             if (!started) {
-                pendingMtuRequest = null
+                pendingMtuRequest.compareAndSet(deferred, null)
                 return@withLock
             }
             withTimeoutOrNull(GATT_OP_TIMEOUT_MS) { deferred.await() }
-            pendingMtuRequest = null
+            pendingMtuRequest.compareAndSet(deferred, null)
         }
     }
 
@@ -1250,7 +1245,7 @@ class BleManager(private val context: Context) {
 
         writeMutex.withLock {
             val deferred = CompletableDeferred<Pair<Int, ByteArray?>>()
-            pendingCharRead = deferred
+            pendingCharRead.set(deferred)
             val started = try {
                 gatt.readCharacteristic(batteryChar)
             } catch (e: Exception) {
@@ -1258,11 +1253,11 @@ class BleManager(private val context: Context) {
                 false
             }
             if (!started) {
-                pendingCharRead = null
+                pendingCharRead.compareAndSet(deferred, null)
                 return@withLock
             }
             val result = withTimeoutOrNull(GATT_OP_TIMEOUT_MS) { deferred.await() }
-            pendingCharRead = null
+            pendingCharRead.compareAndSet(deferred, null)
             if (result != null && result.first == BluetoothGatt.GATT_SUCCESS) {
                 val data = result.second
                 if (data != null && data.isNotEmpty()) {
@@ -1580,7 +1575,7 @@ class BleManager(private val context: Context) {
         char.writeType = writeType
 
         val deferred = CompletableDeferred<Int>()
-        pendingCharWrite = deferred
+        pendingCharWrite.set(deferred)
 
         val status = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1591,19 +1586,19 @@ class BleManager(private val context: Context) {
             }
         } catch (e: Exception) {
             logDiagnostic("TX Исключение: ${e.localizedMessage}")
-            pendingCharWrite = null
+            pendingCharWrite.compareAndSet(deferred, null)
             return false
         }
 
         logDiagnostic("TX Результат: code=$status (type=${if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) "NO_RESP" else "DEFAULT"})")
         if (status != 0) {
-            pendingCharWrite = null
+            pendingCharWrite.compareAndSet(deferred, null)
             return false
         }
 
         val cbStatus = withTimeoutOrNull(GATT_OP_TIMEOUT_MS) { deferred.await() }
         if (cbStatus == null) {
-            pendingCharWrite = null
+            pendingCharWrite.compareAndSet(deferred, null)
             return false
         }
         return cbStatus == BluetoothGatt.GATT_SUCCESS
@@ -1848,8 +1843,7 @@ class BleManager(private val context: Context) {
         if (!canTransmit()) return false
         logDiagnostic("Команда: Отправка push-уведомления ($type: $title)...")
         val gen = connectionGeneration
-        val uid = notificationUidCounter++
-        if (notificationUidCounter > 9999) notificationUidCounter = 1
+        val uid = notificationUidCounter.getAndUpdate { if (it >= 9999) 1 else it + 1 }
         enqueueCommand(gen) {
             if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
                 val frames = SxrKeepFitCodec.buildNotificationPackets(type, title, text, uid = uid)

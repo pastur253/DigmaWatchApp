@@ -1,7 +1,6 @@
 package com.digma.watchapp.update
 
 import android.content.Context
-import android.os.Environment
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -24,14 +23,13 @@ class UpdateDownloader(private val context: Context) {
         releaseInfo: ReleaseInfo,
         onProgress: (Progress) -> Unit
     ): DownloadResult = withContext(Dispatchers.IO) {
-        val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.cacheDir, "updates").apply { mkdirs() }
+        val targetDir = File(context.cacheDir, "updates").apply { mkdirs() }
 
         if (!targetDir.exists()) {
             targetDir.mkdirs()
         }
 
-        val safeFileName = sanitizeApkFileName(releaseInfo.apkFileName, releaseInfo.versionName)
+        val safeFileName = buildVersionedApkFileName(releaseInfo.apkFileName, releaseInfo.versionName)
         val targetDirCanonical = targetDir.canonicalPath
         val targetFile = File(targetDir, safeFileName)
         val tempFile = File(targetDir, "$safeFileName.download")
@@ -48,6 +46,16 @@ class UpdateDownloader(private val context: Context) {
             return@withContext DownloadResult.Success(targetFile)
         }
 
+        // Remove stale APKs and partial downloads before fetching the new release.
+        targetDir.listFiles()?.forEach { existing ->
+            val lowerName = existing.name.lowercase()
+            if (existing.isFile && (lowerName.endsWith(".apk") || lowerName.endsWith(".download"))) {
+                if (existing.absolutePath != targetFile.absolutePath) {
+                    existing.delete()
+                }
+            }
+        }
+
         var connection: HttpURLConnection? = null
         var inputStream: InputStream? = null
         var outputStream: FileOutputStream? = null
@@ -62,6 +70,9 @@ class UpdateDownloader(private val context: Context) {
                 val url = URL(currentUrl)
                 if (!url.protocol.equals("https", ignoreCase = true)) {
                     return@withContext DownloadResult.Error("Небезопасный URL загрузки (требуется HTTPS)")
+                }
+                if (!isTrustedDownloadHost(url.host)) {
+                    return@withContext DownloadResult.Error("Недоверенный хост загрузки: ${url.host}")
                 }
                 connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
@@ -97,7 +108,8 @@ class UpdateDownloader(private val context: Context) {
                 return@withContext DownloadResult.Error("Слишком много перенаправлений при загрузке")
             }
 
-            val totalBytes = connection?.contentLengthLong ?: releaseInfo.apkSize
+            val contentLength = connection?.contentLengthLong ?: -1L
+            val totalBytes = if (contentLength > 0L) contentLength else releaseInfo.apkSize
             inputStream = connection?.inputStream ?: return@withContext DownloadResult.Error("Пустой ответ от сервера")
 
             if (tempFile.exists()) {
@@ -163,6 +175,26 @@ class UpdateDownloader(private val context: Context) {
 
     companion object {
         private const val TAG = "UpdateDownloader"
+
+        internal fun buildVersionedApkFileName(rawName: String, versionName: String): String {
+            val sanitized = sanitizeApkFileName(rawName, versionName)
+            val safeVersion = versionName.trim()
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trimStart('.')
+            if (safeVersion.isEmpty() || sanitized.contains(safeVersion)) {
+                return sanitized
+            }
+            val baseWithoutExt = sanitized.removeSuffix(".apk").removeSuffix(".APK")
+            return "$baseWithoutExt-$safeVersion.apk"
+        }
+
+        internal fun isTrustedDownloadHost(host: String?): Boolean {
+            val normalized = host?.trim()?.lowercase()?.trimEnd('.') ?: return false
+            if (normalized.isEmpty()) return false
+            return normalized == "github.com" ||
+                normalized.endsWith(".github.com") ||
+                normalized.endsWith(".githubusercontent.com")
+        }
 
         internal fun sanitizeApkFileName(rawName: String, fallbackVersion: String): String {
             val baseName = rawName.substringAfterLast('/').substringAfterLast('\\').trim()

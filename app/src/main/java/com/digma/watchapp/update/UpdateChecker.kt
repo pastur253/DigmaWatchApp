@@ -23,10 +23,11 @@ class UpdateChecker(private val context: Context) {
     ): CheckResult = withContext(Dispatchers.IO) {
         val currentVersion = getCurrentVersionName()
 
+        var connection: HttpURLConnection? = null
         try {
             val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
             val url = URL(apiUrl)
-            val connection = (url.openConnection() as HttpURLConnection).apply {
+            connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 15_000
@@ -63,34 +64,30 @@ class UpdateChecker(private val context: Context) {
                 )
             }
 
-            // Find best matching APK: prefer release APK over debug
-            var selectedAsset: JSONObject? = null
-            var bestScore = -1
-
+            val candidates = mutableListOf<ApkAssetCandidate>()
             for (i in 0 until assetsArray.length()) {
                 val asset = assetsArray.getJSONObject(i)
-                val assetName = asset.optString("name", "").lowercase()
-                if (assetName.endsWith(".apk")) {
-                    var score = 1
-                    if (assetName.contains("release")) score += 2
-                    if (!assetName.contains("debug")) score += 1
-
-                    if (score > bestScore) {
-                        bestScore = score
-                        selectedAsset = asset
-                    }
+                val assetName = asset.optString("name", "").trim()
+                val downloadUrl = asset.optString("browser_download_url", "").trim()
+                if (downloadUrl.isNotEmpty()) {
+                    candidates.add(
+                        ApkAssetCandidate(
+                            name = assetName,
+                            downloadUrl = downloadUrl,
+                            size = asset.optLong("size", 0L)
+                        )
+                    )
                 }
             }
 
-            if (selectedAsset == null) {
-                return@withContext CheckResult.NoApkAsset(
+            val selectedAsset = selectBestApkAsset(candidates)
+                ?: return@withContext CheckResult.NoApkAsset(
                     "В последнем релизе $tagName не найден файл установки (.apk)"
                 )
-            }
 
-            val downloadUrl = selectedAsset.getString("browser_download_url")
-            val apkName = selectedAsset.optString("name", "DigmaWatchApp-$tagName.apk")
-            val apkSize = selectedAsset.optLong("size", 0L)
+            val downloadUrl = selectedAsset.downloadUrl
+            val apkName = selectedAsset.name.ifBlank { "DigmaWatchApp-$tagName.apk" }
+            val apkSize = selectedAsset.size
 
             val cleanRemoteVersion = cleanVersion(tagName)
             val cleanCurrentVersion = cleanVersion(currentVersion)
@@ -122,6 +119,8 @@ class UpdateChecker(private val context: Context) {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to check for updates", e)
             CheckResult.Error(e.localizedMessage ?: "Не удалось проверить обновления")
+        } finally {
+            connection?.disconnect()
         }
     }
 
@@ -151,8 +150,35 @@ class UpdateChecker(private val context: Context) {
         data class Error(val message: String) : CheckResult
     }
 
+    internal data class ApkAssetCandidate(
+        val name: String,
+        val downloadUrl: String,
+        val size: Long
+    )
+
     companion object {
         private const val TAG = "UpdateChecker"
+
+        internal fun selectBestApkAsset(assets: List<ApkAssetCandidate>): ApkAssetCandidate? {
+            var selectedAsset: ApkAssetCandidate? = null
+            var bestScore = -1
+
+            for (asset in assets) {
+                val assetName = asset.name.lowercase()
+                if (assetName.endsWith(".apk")) {
+                    var score = 1
+                    if (assetName.contains("release")) score += 2
+                    if (!assetName.contains("debug")) score += 1
+
+                    if (score > bestScore) {
+                        bestScore = score
+                        selectedAsset = asset
+                    }
+                }
+            }
+
+            return selectedAsset
+        }
 
         internal fun cleanVersion(version: String): String {
             return version.trim()

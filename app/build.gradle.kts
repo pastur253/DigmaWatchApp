@@ -58,6 +58,8 @@ android {
                 storePassword = resolvedStorePassword
                 keyAlias = resolvedKeyAlias
                 keyPassword = resolvedKeyPassword
+            } else if (System.getenv("REQUIRE_RELEASE_SIGNING").equals("true", ignoreCase = true)) {
+                throw GradleException("Release signing credentials are required when REQUIRE_RELEASE_SIGNING=true")
             } else {
                 initWith(getByName("debug"))
             }

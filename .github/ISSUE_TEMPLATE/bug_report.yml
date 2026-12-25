@@ -1,0 +1,62 @@
+name: Баг-репорт
+description: Сообщить об ошибке подключения, синхронизации, уведомлений или интерфейса
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за помощь в улучшении **DigmaWatchApp**! Пожалуйста, заполните форму ниже и приложите лог из встроенной панели **BLE Диагностика** (вкладка «Поиск» → кнопка копирования).
+
+  - type: input
+    id: watch_model
+    attributes:
+      label: Модель часов и версия прошивки
+      description: Например, Digma Smartline D3L (FW/MAC можно скопировать из BLE Диагностика)
+      placeholder: "Digma Smartline D3 / D3L"
+    validations:
+      required: true
+
+  - type: input
+    id: android_version
+    attributes:
+      label: Версия Android и модель смартфона
+      placeholder: "Android 14, Pixel 7"
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Версия DigmaWatchApp
+      placeholder: "0.1.4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги для воспроизведения
+      placeholder: |
+        1. Открыть вкладку ...
+        2. Нажать ...
+        3. Увидеть ошибку ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Ожидаемое и фактическое поведение
+      placeholder: Опишите, что должно было произойти и что произошло на самом деле.
+    validations:
+      required: true
+
+  - type: textarea
+    id: ble_logs
+    attributes:
+      label: Логи из «BLE Диагностика»
+      description: Вставьте текст, скопированный кнопкой копирования в панели BLE Диагностика на вкладке «Поиск».
+      render: text
+    validations:
+      required: false

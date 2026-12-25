@@ -31,9 +31,26 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Verify Tag Matches versionName
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          GRADLE_VERSION="$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          echo "Tag version: $TAG_VERSION, Gradle versionName: $GRADLE_VERSION"
+          if [ -z "$GRADLE_VERSION" ] || [ "$TAG_VERSION" != "$GRADLE_VERSION" ]; then
+            echo "::error::Git tag '$GITHUB_REF_NAME' does not match versionName '$GRADLE_VERSION' in app/build.gradle.kts"
+            exit 1
+          fi
+
       - name: Setup Signing Keystore
         run: |
           mkdir -p keystore
+          if [ "$REQUIRE_RELEASE_SIGNING" = "true" ]; then
+            if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo "::error::Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) for release tag"
+              exit 1
+            fi
+          fi
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "Decoding release keystore from GitHub Secret KEYSTORE_BASE64..."
             echo "$KEYSTORE_BASE64" | base64 --decode > keystore/release.jks
@@ -41,13 +58,8 @@ jobs:
             echo "No KEYSTORE_BASE64 secret found; release build will fall back to debug signing"
           fi
         env:
+          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-
-      - name: Build Debug and Release APKs
-        run: |
-          ./gradlew assembleDebug assembleRelease --stacktrace
-        env:
-          KEYSTORE_PATH: "keystore/release.jks"
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -56,11 +68,37 @@ jobs:
         run: |
           ./gradlew test --stacktrace
 
+      - name: Run Lint
+        run: |
+          ./gradlew lintDebug --stacktrace
+
+      - name: Build Debug and Release APKs
+        run: |
+          ./gradlew assembleDebug assembleRelease --stacktrace
+        env:
+          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          KEYSTORE_PATH: "keystore/release.jks"
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
       - name: Prepare APK files
         run: |
           mkdir -p release-apks
-          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} release-apks/DigmaWatchApp-debug.apk \; || true
-          find app/build/outputs/apk/release -name "*.apk" -exec cp {} release-apks/DigmaWatchApp-release.apk \; || true
+          DEBUG_APK="$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)"
+          RELEASE_APK="$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)"
+          if [ -z "$DEBUG_APK" ] || [ ! -f "$DEBUG_APK" ]; then
+            echo "::error::Debug APK not found"
+            exit 1
+          fi
+          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+            echo "::error::Release APK not found"
+            exit 1
+          fi
+          cp "$DEBUG_APK" release-apks/DigmaWatchApp-debug.apk
+          cp "$RELEASE_APK" release-apks/DigmaWatchApp-release.apk
+          test -s release-apks/DigmaWatchApp-debug.apk
+          test -s release-apks/DigmaWatchApp-release.apk
 
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4

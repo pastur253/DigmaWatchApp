@@ -6,21 +6,32 @@ import com.digma.watchapp.model.DailyActivityPoint
 import com.digma.watchapp.model.HeartRateSample
 import com.digma.watchapp.model.HourlyActivityPoint
 import com.digma.watchapp.model.SummaryPeriod
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.TimeZone
+import java.util.concurrent.Executors
 
 class HealthHistoryStore(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
+    private val persistDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "HealthHistoryStore-IO").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val ioScope = CoroutineScope(SupervisorJob() + persistDispatcher)
+
+    @Volatile
+    private var isLoaded = false
 
     private val hrSamples = mutableListOf<HeartRateSample>()
     private val dailyMap = linkedMapOf<String, DailyRecord>()
@@ -38,8 +49,18 @@ class HealthHistoryStore(context: Context) {
     val allDailyActivity: StateFlow<List<DailyActivityPoint>> = _allDailyActivity.asStateFlow()
 
     init {
+        ioScope.launch {
+            synchronized(lock) {
+                ensureLoadedLocked()
+                publishFlowsLocked()
+            }
+        }
+    }
+
+    private fun ensureLoadedLocked() {
+        if (isLoaded) return
         loadFromPrefs()
-        publishFlowsLocked()
+        isLoaded = true
     }
 
     fun getActivitySummary(
@@ -53,6 +74,7 @@ class HealthHistoryStore(context: Context) {
     fun recordHeartRate(bpm: Int, timestampMs: Long = System.currentTimeMillis()) {
         if (bpm !in 25..250) return
         synchronized(lock) {
+            ensureLoadedLocked()
             // Avoid flooding the chart with identical consecutive readings within 15 seconds.
             val last = hrSamples.lastOrNull()
             if (last != null &&
@@ -79,6 +101,7 @@ class HealthHistoryStore(context: Context) {
         if (valid.isEmpty()) return
         val baseMs = resolveWatchEpochMs(baseEpochSeconds, nowMs)
         synchronized(lock) {
+            ensureLoadedLocked()
             valid.forEachIndexed { index, bpm ->
                 val sampleTs = baseMs + index * 60_000L
                 val exists = hrSamples.any {
@@ -103,6 +126,7 @@ class HealthHistoryStore(context: Context) {
     ) {
         if (steps < 0) return
         synchronized(lock) {
+            ensureLoadedLocked()
             val dateKey = formatDateKey(timestampMs)
             val hour = hourOfDay(timestampMs)
             val existing = dailyMap[dateKey] ?: DailyRecord(dateKey = dateKey)
@@ -126,6 +150,7 @@ class HealthHistoryStore(context: Context) {
         if (stepSamples.isEmpty() || baseEpochSeconds <= 0L) return
         val baseMs = resolveWatchEpochMs(baseEpochSeconds, nowMs)
         synchronized(lock) {
+            ensureLoadedLocked()
             stepSamples.forEachIndexed { minuteOffset, stepCount ->
                 if (stepCount <= 0) return@forEachIndexed
                 val ts = baseMs + minuteOffset * 60_000L
@@ -148,15 +173,19 @@ class HealthHistoryStore(context: Context) {
 
     fun clearAll() {
         synchronized(lock) {
+            ensureLoadedLocked()
             hrSamples.clear()
             dailyMap.clear()
-            prefs.edit().clear().apply()
             publishFlowsLocked()
+        }
+        ioScope.launch {
+            prefs.edit().clear().apply()
         }
     }
 
     fun refreshTodayView() {
         synchronized(lock) {
+            ensureLoadedLocked()
             publishFlowsLocked()
         }
     }
@@ -247,32 +276,48 @@ class HealthHistoryStore(context: Context) {
     }
 
     private fun saveHeartRateLocked() {
-        val arr = JSONArray()
-        for (sample in hrSamples) {
-            arr.put(JSONObject().put("t", sample.timestampMs).put("b", sample.bpm))
+        val snapshot = hrSamples.toList()
+        ioScope.launch {
+            val arr = JSONArray()
+            for (sample in snapshot) {
+                arr.put(JSONObject().put("t", sample.timestampMs).put("b", sample.bpm))
+            }
+            prefs.edit().putString(KEY_HR_SAMPLES, arr.toString()).apply()
         }
-        prefs.edit().putString(KEY_HR_SAMPLES, arr.toString()).apply()
     }
 
     private fun saveDailyLocked() {
-        val arr = JSONArray()
-        for (record in dailyMap.values) {
-            val dh = JSONObject()
-            record.deltaHourlySteps.forEach { (h, v) -> dh.put(h.toString(), v) }
-            val bm = JSONObject()
-            record.bucketMinuteSteps.forEach { (m, v) -> bm.put(m.toString(), v) }
-            arr.put(
-                JSONObject()
-                    .put("d", record.dateKey)
-                    .put("s", record.lastReportedSteps)
-                    .put("w", record.lastWatchSteps)
-                    .put("c", record.caloriesKcal)
-                    .put("m", record.distanceMeters)
-                    .put("dh", dh)
-                    .put("bm", bm)
+        val snapshot = dailyMap.values.map { rec ->
+            DailyRecord(
+                dateKey = rec.dateKey,
+                lastReportedSteps = rec.lastReportedSteps,
+                lastWatchSteps = rec.lastWatchSteps,
+                caloriesKcal = rec.caloriesKcal,
+                distanceMeters = rec.distanceMeters,
+                deltaHourlySteps = rec.deltaHourlySteps.toMutableMap(),
+                bucketMinuteSteps = rec.bucketMinuteSteps.toMutableMap()
             )
         }
-        prefs.edit().putString(KEY_DAILY_RECORDS, arr.toString()).apply()
+        ioScope.launch {
+            val arr = JSONArray()
+            for (record in snapshot) {
+                val dh = JSONObject()
+                record.deltaHourlySteps.forEach { (h, v) -> dh.put(h.toString(), v) }
+                val bm = JSONObject()
+                record.bucketMinuteSteps.forEach { (m, v) -> bm.put(m.toString(), v) }
+                arr.put(
+                    JSONObject()
+                        .put("d", record.dateKey)
+                        .put("s", record.lastReportedSteps)
+                        .put("w", record.lastWatchSteps)
+                        .put("c", record.caloriesKcal)
+                        .put("m", record.distanceMeters)
+                        .put("dh", dh)
+                        .put("bm", bm)
+                )
+            }
+            prefs.edit().putString(KEY_DAILY_RECORDS, arr.toString()).apply()
+        }
     }
 
     internal data class DailyRecord(
@@ -384,8 +429,10 @@ class HealthHistoryStore(context: Context) {
             stepGoal: Int,
             nowMs: Long = System.currentTimeMillis()
         ): ActivityPeriodSummary {
-            val cutoffDateKey = formatDateKey(nowMs - (periodDays - 1) * DAY_MS)
-            val todayDateKey = formatDateKey(nowMs)
+            val today = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate()
+            val cutoffDate = today.minusDays((periodDays - 1).coerceAtLeast(0).toLong())
+            val cutoffDateKey = cutoffDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val todayDateKey = today.format(DateTimeFormatter.ISO_LOCAL_DATE)
             val periodPoints = points.filter { it.dateKey >= cutoffDateKey && it.dateKey <= todayDateKey }
 
             val totalSteps = periodPoints.sumOf { it.steps }
@@ -431,12 +478,19 @@ class HealthHistoryStore(context: Context) {
         }
 
         private fun formatDateKey(timestampMs: Long): String =
-            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(timestampMs))
+            Instant.ofEpochMilli(timestampMs)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
+                .format(DateTimeFormatter.ISO_LOCAL_DATE)
 
         private fun hourOfDay(timestampMs: Long): Int =
-            Calendar.getInstance().apply { timeInMillis = timestampMs }.get(Calendar.HOUR_OF_DAY)
+            Instant.ofEpochMilli(timestampMs)
+                .atZone(ZoneId.systemDefault())
+                .hour
 
         private fun minuteOfHour(timestampMs: Long): Int =
-            Calendar.getInstance().apply { timeInMillis = timestampMs }.get(Calendar.MINUTE)
+            Instant.ofEpochMilli(timestampMs)
+                .atZone(ZoneId.systemDefault())
+                .minute
     }
 }

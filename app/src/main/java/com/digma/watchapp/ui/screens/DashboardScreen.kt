@@ -60,9 +60,12 @@ import com.digma.watchapp.ui.theme.StatusConnecting
 import com.digma.watchapp.ui.theme.StatusDisconnected
 import com.digma.watchapp.ui.theme.StepsOrange
 import com.digma.watchapp.ui.viewmodel.WatchViewModel
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val SYNC_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -214,8 +217,10 @@ fun DashboardScreen(
                 } else {
                     Spacer(modifier = Modifier.height(8.dp))
                     val lastSyncStr = if (metrics.lastSyncTimestamp > 0) {
-                        val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                        "Последняя синхронизация: ${sdf.format(Date(metrics.lastSyncTimestamp))}"
+                        val formatted = Instant.ofEpochMilli(metrics.lastSyncTimestamp)
+                            .atZone(ZoneId.systemDefault())
+                            .format(SYNC_TIME_FORMATTER)
+                        "Последняя синхронизация: $formatted"
                     } else "Ожидание первой синхронизации"
                     Text(
                         text = lastSyncStr,

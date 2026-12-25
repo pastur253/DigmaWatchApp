@@ -1,65 +1,119 @@
 #!/usr/bin/env python3
 """
 BLE Inspector & Sniffer for Digma Smartline D3 (Telink TLSR8251)
-Requires: pip install bleak
+Supports primary SXR / KeepFit protocol (000056ff) and legacy 0xAB protocol (0000fff0).
+Requires: pip install -r scripts/requirements.txt
 """
 
 import asyncio
 import datetime
+import struct
 import sys
+import time
+
 try:
-    from bleak import BleakScanner, BleakClient
+    from bleak import BleakClient, BleakScanner
 except ImportError:
-    BleakScanner = None
-    BleakClient = None
+    print(
+        "Error: the 'bleak' package is not installed.\n"
+        "Install dependencies with:\n"
+        "    pip install -r scripts/requirements.txt",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
-TARGET_NAMES = ["Smartline D3", "Smartline", "D3", "AdorHealth", "TLSR8251"]
+TARGET_NAMES = ["Smartline D3", "Smartline", "Digma", "D3", "AdorHealth", "TLSR8251"]
 
-# Common vendor service & characteristic UUIDs for Telink/AdorHealth/Fit wearables
+# Primary SXR / KeepFit protocol UUIDs (000056ff)
+SXR_SERVICE_UUID = "000056ff-0000-1000-8000-00805f9b34fb"
+SXR_WRITE_UUID = "000033f3-0000-1000-8000-00805f9b34fb"
+SXR_NOTIFY_UUID = "000033f4-0000-1000-8000-00805f9b34fb"
+SXR_RAW_NOTIFY_UUID = "000033f6-0000-1000-8000-00805f9b34fb"
+
+# Legacy vendor UUIDs (matching BleManager.kt: FFF2 = Write TX, FFF1 = Notify RX)
 COMMON_WRITE_UUIDS = [
-    "0000fff1-0000-1000-8000-00805f9b34fb",
+    SXR_WRITE_UUID,
+    "0000fff2-0000-1000-8000-00805f9b34fb",
     "00010203-0405-0607-0809-0a0b0c0d1911",
     "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
 ]
 COMMON_NOTIFY_UUIDS = [
-    "0000fff2-0000-1000-8000-00805f9b34fb",
+    SXR_NOTIFY_UUID,
+    "0000fff1-0000-1000-8000-00805f9b34fb",
     "00010203-0405-0607-0809-0a0b0c0d1912",
     "6e400003-b5a3-f393-e0a9-e50e24dcca9e",
 ]
 
 
 def calculate_checksum(data: bytearray) -> int:
-    """Calculates standard 1-byte XOR or sum checksum across packet payload."""
+    """Calculates 1-byte XOR checksum across legacy 0xAB packet payload."""
     chk = 0
     for b in data:
         chk ^= b
     return chk & 0xFF
 
 
-def build_time_sync_packet() -> bytes:
+def _sxr_frame(opcode: int) -> bytearray:
+    frame = bytearray(20)
+    frame[0] = opcode & 0xFF
+    return frame
+
+
+def build_sxr_app_id_packet(app_id: str = "com.digma.watchapp") -> bytes:
+    """SXR 0x48: announce application ID to unlock watch responses."""
+    frame = _sxr_frame(0x48)
+    raw = app_id.encode("ascii")[:18]
+    frame[1 : 1 + len(raw)] = raw
+    return bytes(frame)
+
+
+def build_sxr_time_sync_packet() -> bytes:
+    """SXR 0x01: local wall-clock epoch (u32le) + timezone hour offset (i8)."""
+    now_local = datetime.datetime.now().astimezone()
+    offset_seconds = int(now_local.utcoffset().total_seconds()) if now_local.utcoffset() else 0
+    local_epoch = max(0, int(time.time()) + offset_seconds)
+    frame = _sxr_frame(0x01)
+    struct.pack_into("<I", frame, 1, local_epoch & 0xFFFFFFFF)
+    frame[5] = (offset_seconds // 3600) & 0xFF
+    return bytes(frame)
+
+
+def build_sxr_battery_query_packet() -> bytes:
+    """SXR 0x0B: query battery percentage."""
+    return bytes(_sxr_frame(0x0B))
+
+
+def build_sxr_find_watch_packet(intensity: int = 0x0A) -> bytes:
+    """SXR 0x04: vibrate watch to locate it."""
+    frame = _sxr_frame(0x04)
+    frame[1] = max(1, min(255, intensity))
+    return bytes(frame)
+
+
+def build_legacy_time_sync_packet() -> bytes:
     """
-    Builds standard AdorHealth/Telink time synchronization packet:
-    Header: 0xAB, Command: 0x01, Length: 0x07, Data: [YearH, YearL, Month, Day, Hour, Min, Sec], CRC
+    Legacy 0xAB time synchronization packet:
+    Header: 0xAB, Command: 0x01, Length: 0x07, Data: [YearH, YearL, Month, Day, Hour, Min, Sec], XOR
     """
     now = datetime.datetime.now()
     pkt = bytearray([
-        0xAB,                  # Header
-        0x01,                  # CMD_SYNC_TIME
-        0x07,                  # Length
+        0xAB,
+        0x01,
+        0x07,
         (now.year >> 8) & 0xFF,
         now.year & 0xFF,
         now.month,
         now.day,
         now.hour,
         now.minute,
-        now.second
+        now.second,
     ])
     pkt.append(calculate_checksum(pkt[1:]))
     return bytes(pkt)
 
 
-def build_find_watch_packet() -> bytes:
-    """Sends find watch (vibrate) packet."""
+def build_legacy_find_watch_packet() -> bytes:
+    """Legacy 0xAB find watch (vibrate) packet."""
     pkt = bytearray([0xAB, 0x09, 0x01, 0x01])
     pkt.append(calculate_checksum(pkt[1:]))
     return bytes(pkt)
@@ -82,7 +136,7 @@ async def scan_devices():
     for d, adv in devices.values():
         name = d.name or adv.local_name or "Unknown"
         is_target = any(t.lower() in name.lower() for t in TARGET_NAMES)
-        marker = "🎯 [TARGET FOUND]" if is_target else "  "
+        marker = "[TARGET FOUND]" if is_target else "  "
         print(f"{marker} {d.address} | Name: {name:<20} | RSSI: {adv.rssi} dBm")
         if is_target and not found_target:
             found_target = d.address
@@ -102,43 +156,73 @@ async def inspect_device(address: str):
 
         write_char = None
         notify_char = None
+        raw_notify_char = None
+        is_sxr = False
 
         for service in client.services:
+            if service.uuid.lower() == SXR_SERVICE_UUID:
+                is_sxr = True
             print(f"\n[Service] {service.uuid} ({service.description})")
             for char in service.characteristics:
+                u = char.uuid.lower()
                 props = ",".join(char.properties)
                 print(f"  └── [Char] {char.uuid} ({props}) - {char.description}")
                 for desc in char.descriptors:
                     print(f"        └── [Desc] {desc.uuid} ({desc.description})")
 
+                if u in (SXR_WRITE_UUID, SXR_NOTIFY_UUID):
+                    is_sxr = True
+                if u == SXR_RAW_NOTIFY_UUID and ("notify" in char.properties or "indicate" in char.properties):
+                    raw_notify_char = char.uuid
+
                 if "notify" in char.properties or "indicate" in char.properties:
-                    if not notify_char or char.uuid.lower() in COMMON_NOTIFY_UUIDS:
+                    if u in COMMON_NOTIFY_UUIDS:
+                        if notify_char not in COMMON_NOTIFY_UUIDS or COMMON_NOTIFY_UUIDS.index(u) < COMMON_NOTIFY_UUIDS.index(notify_char):
+                            notify_char = char.uuid
+                    elif not notify_char:
                         notify_char = char.uuid
 
                 if "write-without-response" in char.properties or "write" in char.properties:
-                    if not write_char or char.uuid.lower() in COMMON_WRITE_UUIDS:
+                    if u in COMMON_WRITE_UUIDS:
+                        if write_char not in COMMON_WRITE_UUIDS or COMMON_WRITE_UUIDS.index(u) < COMMON_WRITE_UUIDS.index(write_char):
+                            write_char = char.uuid
+                    elif not write_char:
                         write_char = char.uuid
 
+        protocol_name = "SXR / KeepFit (000056ff)" if is_sxr else "Legacy 0xAB (FFF0 / Telink)"
         print("\n==============================================")
+        print(f"Detected Protocol             : {protocol_name}")
         print(f"Identified Primary Write Char : {write_char}")
         print(f"Identified Primary Notify Char: {notify_char}")
+        if raw_notify_char:
+            print(f"Secondary SXR Raw Notify Char : {raw_notify_char}")
         print("==============================================")
 
         if notify_char:
             print(f"Subscribing to notifications on {notify_char}...")
             await client.start_notify(notify_char, notification_callback)
+        if raw_notify_char and raw_notify_char != notify_char:
+            print(f"Subscribing to notifications on {raw_notify_char}...")
+            await client.start_notify(raw_notify_char, notification_callback)
 
         if write_char:
-            print("Sending test Time Sync packet...")
-            sync_pkt = build_time_sync_packet()
-            print(f"TX Time Packet: {' '.join(f'{b:02X}' for b in sync_pkt)}")
-            await client.write_gatt_char(write_char, sync_pkt, response=False)
-            await asyncio.sleep(2.0)
+            if is_sxr:
+                steps = [
+                    ("SXR AppId (0x48)", build_sxr_app_id_packet()),
+                    ("SXR Time Sync (0x01)", build_sxr_time_sync_packet()),
+                    ("SXR Battery Query (0x0B)", build_sxr_battery_query_packet()),
+                    ("SXR Find Watch (0x04)", build_sxr_find_watch_packet()),
+                ]
+            else:
+                steps = [
+                    ("Legacy Time Sync (0xAB 0x01)", build_legacy_time_sync_packet()),
+                    ("Legacy Find Watch (0xAB 0x09)", build_legacy_find_watch_packet()),
+                ]
 
-            print("Sending test Find Watch packet...")
-            find_pkt = build_find_watch_packet()
-            print(f"TX Find Packet: {' '.join(f'{b:02X}' for b in find_pkt)}")
-            await client.write_gatt_char(write_char, find_pkt, response=False)
+            for label, pkt in steps:
+                print(f"TX {label}: {' '.join(f'{b:02X}' for b in pkt)}")
+                await client.write_gatt_char(write_char, pkt, response=False)
+                await asyncio.sleep(0.5)
 
         print("\nListening for incoming watch notifications for 20 seconds. Press Ctrl+C to stop...")
         try:
@@ -148,6 +232,8 @@ async def inspect_device(address: str):
 
         if notify_char:
             await client.stop_notify(notify_char)
+        if raw_notify_char and raw_notify_char != notify_char:
+            await client.stop_notify(raw_notify_char)
         print("Disconnected cleanly.")
 
 

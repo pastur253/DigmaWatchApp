@@ -1,32 +1,84 @@
-# Digma Smartline D3 (Telink TLSR8251) BLE Protocol Specification
+# Digma Smartline D3 BLE Protocol Specification
 
-## 1. Overview
+**DigmaWatchApp** supports two BLE protocols used across Digma Smartline D3 / D3B / D3S / D3L revisions (Telink TLSR8251 SoC):
 
-The **Digma Smartline D3** utilizes a Telink TLSR8251 Bluetooth Low Energy SoC running a customized version of the AdorHealth firmware protocol. Communication occurs over standard GATT attributes using a custom vendor Service.
-
-### Primary GATT Service & Characteristics
-
-| Item | UUID | Description | Properties |
-|------|------|-------------|------------|
-| **Service** | `0000FFF0-0000-1000-8000-00805F9B34FB` *(or vendor `00010203...`)* | Primary Watch Service | Primary |
-| **Write Characteristic (TX)** | `0000FFF1-0000-1000-8000-00805F9B34FB` | Phone -> Watch commands | Write Without Response, Write |
-| **Notify Characteristic (RX)** | `0000FFF2-0000-1000-8000-00805F9B34FB` | Watch -> Phone notifications | Notify, Indicate |
+1. **SXR / KeepFit (`000056ff`)** — primary protocol used on modern Digma Smartline D3 firmware (`SxrKeepFitCodec.kt`).
+2. **Legacy `0xAB` / `0x5A` (`0000fff0`)** — older AdorHealth / Telink framing (`DigmaProtocolCodec.kt`).
 
 ---
 
-## 2. Packet Framing
+## 1. Primary Protocol: SXR / KeepFit (`000056ff`)
 
-All commands and responses conform to the following byte frame (typical MTU 23 default):
+### 1.1. GATT Service & Characteristics
+
+| Item | UUID | Properties | Purpose |
+|------|------|------------|---------|
+| **Service** | `000056ff-0000-1000-8000-00805f9b34fb` | Primary | Main SXR / KeepFit service |
+| **Write (TX)** | `000033f3-0000-1000-8000-00805f9b34fb` | Write / Write Without Response | Phone → Watch commands |
+| **Notify (RX)** | `000033f4-0000-1000-8000-00805f9b34fb` | Notify / Indicate | Watch → Phone responses & events |
+| **Raw Write (TX)** | `000033f5-0000-1000-8000-00805f9b34fb` | Write | Secondary raw channel (reserved) |
+| **Raw Notify (RX)** | `000033f6-0000-1000-8000-00805f9b34fb` | Notify | Secondary raw notifications (subscribed when present) |
+
+Standard Bluetooth SIG services (`0x180F` Battery Level `0x2A19`, `0x180D` Heart Rate Measurement `0x2A37`) are also read/subscribed when exposed.
+
+### 1.2. Packet Framing
+
+- Fixed **20-byte** zero-padded frames.
+- `byte[0]` is the command **opcode**.
+- All multi-byte integers are **little-endian**.
+- No trailing XOR checksum is used in this protocol.
+
+### 1.3. Command Map
+
+| Opcode | Name | Direction | Description |
+|--------|------|-----------|-------------|
+| `0x01` | `CMD_TIME_SYNC` | Both | `bytes[1..4]` = local wall-clock epoch (`u32le`, `utcSeconds + tzOffsetSeconds`), `byte[5]` = signed whole-hour UTC offset (`i8`). |
+| `0x02` | `CMD_USER_INFO` | TX / ACK | `byte[1]` = age (`0..127`) \| gender (`0x80` male), `byte[2]` = height (cm), `byte[3]` = weight (kg), `byte[4]` = units (`0x00` metric). |
+| `0x03` | `CMD_CURRENT_SPORT` | Both | Smartwatches use 3-byte `u24le` fields: steps `[5..7]`, distance m `[8..10]`, calories `[11..13]`. Some ring revisions use 4-byte `u32le` fields (`[5..8]`, `[9..12]`, `[13..16]`). |
+| `0x04` | `CMD_FIND_WATCH` | Both | `byte[1]` = vibration intensity (`0x0A` default). |
+| `0x06` | `CMD_WATCH_ACTION` | RX | `byte[1]`: `1` = Find Phone, `2` = Camera Shutter, `16` = Play/Pause, `32` = Next Track, `64` = Previous Track. |
+| `0x0B` | `CMD_BATTERY` | Both | RX: `byte[1]` = battery percent (`0..100`). |
+| `0x0C` | `CMD_DEVICE_INFO` | Both | RX: `bytes[1..2]` = FW version (`u16le`), `bytes[3..8]` = MAC, `bytes[9..10]` = CID (`u16le`), `bytes[11..12]` = DID (`u16le`). |
+| `0x10` | `CMD_ACTIVITY_HISTORY` | Both | TX: `bytes[1..4]` = `sinceEpochSeconds` (`u32le`). RX: `bytes[1..4]` = base epoch, `bytes[5..19]` = 15× 1-minute step samples. |
+| `0x12` | `CMD_NOTIFICATION` | TX / ACK | Multi-frame UTF-8 push (20 bytes/frame): Frame 1 header `[0x12, totalFrames, 0x01, 0x00, category, uid[0..3]]`; Frame 2 title `[0x12, totalFrames, 0x02, titleUtf8(<=17)]`; Frames 3..N body `[0x12, totalFrames, seq, chunkUtf8(<=17)]`. |
+| `0x14` | `CMD_HEART_RATE_START` | Both | Start live HR: `bytes[1..4]` = reference `u32le` (default `0xB4` = 180s), `byte[5]` = mode (`1` = active). RX carries live BPM (either `[5]` or `[6]` for status-prefixed timestamp frames). |
+| `0x15` | `CMD_HEART_RATE_STOP` | TX / ACK | `byte[5]` = mode (`1`). |
+| `0x16` | `CMD_HEART_RATE_HISTORY` | Both | TX: `bytes[1..4]` = `sinceEpochSeconds` (`u32le`). RX: base epoch + BPM samples (control frames with `sub` in `0xF0/0xAA/0xFF` carry no samples). |
+| `0x20` | `CMD_BAND_FUNCTION` | Both | RX: capability bitmask (`bytes[1..]`). |
+| `0x23` | `CMD_SENSOR_MODE` | TX / ACK | Combined PPG mode: `byte[1]` = `0` (stop), `1` (BP+HR), `2` (SpO2+HR+BP). |
+| `0x24` | `CMD_COMBINED_SENSOR` | RX | `[1]` HR, `[2]` systolic, `[3]` diastolic, `[4]` SpO2, `[5]` fatigue, `[6]` stress. |
+| `0x27` | `CMD_HR_COMPLETE` | RX | Heart rate measurement complete (optional final BPM). |
+| `0x28` | `CMD_SPO2_COMPLETE` | RX | SpO2 measurement complete ACK. |
+| `0x3A` | `CMD_KEEPALIVE` | TX / ACK | Sent every 15 seconds while connected. |
+| `0x3F` | `CMD_SPO2_RESULT` | RX | `byte[1]` = SpO2 percent (`80..100`). |
+| `0x48` | `CMD_APP_ID` | TX | ASCII app identifier (up to 18 bytes in `bytes[1..18]`, e.g. `com.digma.watchapp`). Required by some firmwares before replying to queries. |
+| `0x4B` | `CMD_BIND_INFO` | Both | Bind handshake: `action` in `byte[1]` (`0` = INIT, `1` = APP_START, `2` = ACK, `4` = SUCCESS). |
+| `0x51` | `CMD_STEP_COUNTER` | RX | Cumulative step counter (`bytes[1..4]` `u32le`). Triggers `0x03` refresh (throttled to 5s). |
+| `0xF6` | `CMD_FIRMWARE_VERSION` | RX | Raw firmware number (`bytes[4..5]` `u16le`). |
+
+---
+
+## 2. Legacy Protocol: `0xAB` / `0x5A` (`0000fff0`)
+
+### 2.1. GATT Service & Characteristics
+
+| Item | UUID | Properties | Purpose |
+|------|------|------------|---------|
+| **Service** | `0000fff0-0000-1000-8000-00805f9b34fb` *(or vendor `00010203...`)* | Primary | Legacy watch service |
+| **Write (TX)** | `0000fff2-0000-1000-8000-00805f9b34fb` | Write Without Response, Write | Phone → Watch commands |
+| **Notify (RX)** | `0000fff1-0000-1000-8000-00805f9b34fb` | Notify, Indicate | Watch → Phone notifications |
+
+> **Note:** Previous revisions of this document swapped `FFF1` and `FFF2`. `BleManager.kt` uses `FFF2` for Write (TX) and `FFF1` for Notify (RX). Use the built-in **TX ⇄ RX** swap button in the diagnostics console if a firmware revision inverts them.
+
+### 2.2. Packet Framing
 
 ```
 +------------+------------+---------------+--------------------+------------+
-| Header (1B)| Cmd ID (1B)| Length (1B)   | Payload (0..16 B)  | Checksum(1)|
-| 0xAB       | [0x01..FF] | N (data size) | Data bytes         | XOR/Sum    |
+| Header (1B)| Cmd ID (1B)| Length (1B)   | Payload (0..N B)   | Checksum(1)|
+| 0xAB / 0x5A| [0x01..FF] | N (data size) | Data bytes         | XOR        |
 +------------+------------+---------------+--------------------+------------+
 ```
 
-### Checksum Calculation
-The 1-byte checksum at the end of the packet is computed across all bytes following the header:
 ```kotlin
 fun calculateChecksum(bytes: ByteArray, offset: Int = 1, length: Int = bytes.size - 2): Byte {
     var chk = 0
@@ -37,65 +89,13 @@ fun calculateChecksum(bytes: ByteArray, offset: Int = 1, length: Int = bytes.siz
 }
 ```
 
----
+### 2.3. Command Map
 
-## 3. Command Map (Phone ➔ Watch)
-
-### 3.1. Synchronize Time & Date (`CMD 0x01`)
-Sends local smartphone time to update RTC on the watch.
-
-- **Header**: `0xAB`
-- **Command**: `0x01`
-- **Length**: `0x07`
-- **Payload**:
-  - `Byte 3`: Year High Byte (`(year >> 8) & 0xFF`)
-  - `Byte 4`: Year Low Byte (`year & 0xFF`)
-  - `Byte 5`: Month (`1..12`)
-  - `Byte 6`: Day of Month (`1..31`)
-  - `Byte 7`: Hour (`0..23`)
-  - `Byte 8`: Minute (`0..59`)
-  - `Byte 9`: Second (`0..59`)
-- **Checksum**: `Byte 10`
-
-### 3.2. Query Battery & Firmware Version (`CMD 0x91`)
-- **Packet**: `0xAB, 0x91, 0x00, 0x91`
-- **Response**: `0xAB, 0x91, 0x03, [Battery%], [FwVerMajor], [FwVerMinor], [Checksum]`
-
-### 3.3. Request Today's Activity / Steps (`CMD 0x51`)
-- **Packet**: `0xAB, 0x51, 0x00, 0x51`
-- **Response**:
-  - `Byte 3..6`: Total steps (32-bit big endian integer)
-  - `Byte 7..10`: Total calories burned (kcal / 10)
-  - `Byte 11..14`: Total distance covered (meters)
-
-### 3.4. Trigger Heart Rate Measurement (`CMD 0x31`)
-- **Start Measurement**: `0xAB, 0x31, 0x01, 0x01, [Checksum]`
-- **Stop Measurement**: `0xAB, 0x31, 0x01, 0x00, [Checksum]`
-- **Live Stream Response**: `0xAB, 0x31, 0x02, [HeartRateBpm], [SpO2Percent], [Checksum]`
-
-### 3.5. Send Push Notification (`CMD 0x72`)
-Sends phone notifications to display on watch screen.
-
-- **Header**: `0xAB`
-- **Command**: `0x72`
-- **Type**:
-  - `0x01`: Incoming Phone Call
-  - `0x02`: Missed Call
-  - `0x03`: SMS
-  - `0x04`: Telegram / WhatsApp / Social Apps
-- **Payload**: `[Type (1B)] [Title Length (1B)] [Title UTF-8...] [Body Length (1B)] [Body UTF-8...]`
-- *Note*: If the text exceeds MTU or 128 bytes, it is truncated and safely framed.
-
-### 3.6. Find Watch (Vibrate) (`CMD 0x09`)
-- **Packet**: `0xAB, 0x09, 0x01, 0x01, 0x08` (triggers motor vibration on D3).
-
----
-
-## 4. Notifications from Watch (Watch ➔ Phone)
-
-- **Button / Touch Events**:
-  - `0xAB, 0xFE, 0x01, 0x01`: Find Phone requested by watch.
-  - `0xAB, 0xFE, 0x01, 0x02`: Music Play/Pause toggle.
-  - `0xAB, 0xFE, 0x01, 0x03`: Music Next track.
-  - `0xAB, 0xFE, 0x01, 0x04`: Music Previous track.
-  - `0xAB, 0xFE, 0x01, 0x05`: Remote camera shutter pressed.
+- **Time Sync (`0x01`)**: `[0xAB, 0x01, 0x07, YearH, YearL, Month, Day, Hour, Min, Sec, Checksum]` (short variant: `len=0x06`, `Year%100`).
+- **Find Watch (`0x09`)**: `[0xAB, 0x09, 0x01, 0x01, 0x08]` (Lefun variant: `[0xAB, 0x04, 0x09, 0x90]`).
+- **Heart Rate (`0x31`)**: `[0xAB, 0x31, 0x01, 1=Start/0=Stop, Checksum]`. RX: `[Header, 0x31, 0x02, HR, SpO2, Checksum]`.
+- **Activity (`0x51`)**: `[0xAB, 0x51, 0x00, Checksum]`. RX: steps (4B), calories (2B), distance (2B).
+- **Notification (`0x72`)**: `[0xAB, 0x72, Len, Type, TitleLen, TitleUtf8..., BodyLen, BodyUtf8..., Checksum]`.
+  - `Type`: `0x01` Call, `0x02` Missed Call, `0x03` SMS, `0x04` App Message.
+- **Battery (`0x91`)**: `[0xAB, 0x91, 0x00, Checksum]`. RX: `[Header, 0x91, Len, Battery%, ..., Checksum]`.
+- **Watch Event (`0xFE`)**: RX `0x01` Find Phone, `0x02` Play/Pause, `0x03` Next Track, `0x04` Previous Track, `0x05` Camera Shutter.

@@ -1,6 +1,5 @@
 package com.digma.watchapp.update
 
-import android.app.Activity
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +19,7 @@ class UpdateManager(private val context: Context) {
     val installer = UpdateInstaller(context)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var checkJob: Job? = null
     private var downloadJob: Job? = null
 
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
@@ -29,8 +29,12 @@ class UpdateManager(private val context: Context) {
         if (!isManual && !preferences.autoCheckEnabled) {
             return
         }
+        if (checkJob?.isActive == true) {
+            if (!isManual) return
+            checkJob?.cancel()
+        }
 
-        scope.launch {
+        checkJob = scope.launch {
             _updateState.value = UpdateState.Checking(isManualCheck = isManual)
 
             when (val result = checker.checkForUpdate(forceCheck = isManual)) {
@@ -123,10 +127,6 @@ class UpdateManager(private val context: Context) {
             _updateState.value = UpdateState.Error(result.message, isManualCheck = false)
         }
         return result
-    }
-
-    fun requestInstallPermission(activity: Activity, requestCode: Int = 1001) {
-        installer.requestInstallPermission(activity, requestCode)
     }
 
     fun canRequestPackageInstalls(): Boolean {

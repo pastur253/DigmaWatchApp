@@ -63,9 +63,8 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val allGranted = permissions.values.all { it }
-        if (allGranted) {
+    ) { _ ->
+        if (hasRequiredBlePermissions()) {
             WatchSyncService.start(this)
         }
     }
@@ -82,8 +81,8 @@ class MainActivity : ComponentActivity() {
         canInstallPackagesState = viewModel.canRequestPackageInstalls()
         checkAndRequestPermissions()
 
-        // Background check for updates on application launch
-        viewModel.checkForUpdates(isManual = false)
+        // Background check for updates once per ViewModel lifecycle
+        viewModel.checkForUpdatesIfNeeded()
 
         setContent {
             DigmaWatchTheme {

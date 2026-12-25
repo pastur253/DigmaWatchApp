@@ -3,7 +3,6 @@ package com.digma.watchapp.ui.screens
 import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.Image
@@ -73,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,7 +79,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -91,9 +88,12 @@ import com.digma.watchapp.ui.theme.PrimaryCyan
 import com.digma.watchapp.ui.theme.StatusConnected
 import com.digma.watchapp.ui.theme.StatusConnecting
 import com.digma.watchapp.ui.viewmodel.WatchViewModel
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val LAST_CHECK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
 
 @Composable
 fun SettingsScreen(viewModel: WatchViewModel) {
@@ -611,8 +611,10 @@ fun SettingsScreen(viewModel: WatchViewModel) {
                 )
 
                 val lastCheckText = if (updatePrefs.lastCheckTime > 0) {
-                    val sdf = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-                    "Последняя проверка: ${sdf.format(Date(updatePrefs.lastCheckTime))}"
+                    val formatted = Instant.ofEpochMilli(updatePrefs.lastCheckTime)
+                        .atZone(ZoneId.systemDefault())
+                        .format(LAST_CHECK_FORMATTER)
+                    "Последняя проверка: $formatted"
                 } else {
                     "Проверка еще не выполнялась"
                 }
@@ -783,43 +785,11 @@ fun TimePickerField(
     }
 }
 
-private val iconBitmapCache = androidx.collection.LruCache<String, ImageBitmap>(200)
-
 @Composable
-fun AppIconImage(packageName: String, drawable: Drawable?, modifier: Modifier = Modifier) {
-    if (drawable == null) {
-        Box(
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.Apps,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = PrimaryCyan
-            )
-        }
-        return
-    }
-
-    val cached = remember(packageName) { iconBitmapCache.get(packageName) }
-    var bitmap by remember(packageName) { mutableStateOf(cached) }
-
-    if (bitmap == null) {
-        bitmap = remember(packageName, drawable) {
-            try {
-                val bmp = drawable.toBitmap(width = 72, height = 72).asImageBitmap()
-                iconBitmapCache.put(packageName, bmp)
-                bmp
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-
-    if (bitmap != null) {
+fun AppIconImage(icon: ImageBitmap?, modifier: Modifier = Modifier) {
+    if (icon != null) {
         Image(
-            bitmap = bitmap!!,
+            bitmap = icon,
             contentDescription = null,
             modifier = modifier
         )
@@ -1047,8 +1017,7 @@ fun AppPickerDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 AppIconImage(
-                                    packageName = app.packageName,
-                                    drawable = app.icon,
+                                    icon = app.icon,
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(RoundedCornerShape(8.dp))

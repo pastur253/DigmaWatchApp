@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import com.digma.watchapp.DigmaApp
@@ -34,14 +35,19 @@ import kotlinx.coroutines.launch
 class WatchSyncService : Service() {
 
     companion object {
+        private const val TAG = "WatchSyncService"
         private const val NOTIFICATION_ID = 1001
 
         fun start(context: Context) {
             val intent = Intent(context, WatchSyncService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to start WatchSyncService", e)
             }
         }
 
@@ -59,14 +65,26 @@ class WatchSyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = buildForegroundNotification("Подключение к часам...")
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Missing permission for connectedDevice foreground service", e)
+            DigmaApp.instance.bleManager.logDiagnostic("Не удалось запустить фоновую службу (нет разрешения): ${e.localizedMessage}")
+            stopSelf()
+            return START_NOT_STICKY
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to promote WatchSyncService to foreground", e)
+            DigmaApp.instance.bleManager.logDiagnostic("Не удалось запустить фоновую службу: ${e.localizedMessage}")
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         observeConnectionAndSync()
