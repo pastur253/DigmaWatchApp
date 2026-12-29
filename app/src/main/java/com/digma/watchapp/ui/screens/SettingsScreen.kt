@@ -1,6 +1,7 @@
 package com.digma.watchapp.ui.screens
 
 import android.app.TimePickerDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -33,9 +35,11 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -74,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,17 +110,25 @@ fun SettingsScreen(viewModel: WatchViewModel) {
     val updatePrefs = viewModel.updatePreferences
     var autoCheckUpdates by remember { mutableStateOf(updatePrefs.autoCheckEnabled) }
     var notificationAccessGranted by remember { mutableStateOf(viewModel.isNotificationListenerEnabled()) }
+    var ignoringBatteryOptimizations by remember { mutableStateOf(viewModel.isIgnoringBatteryOptimizations()) }
     val notificationListenerConnected by viewModel.isNotificationListenerConnected.collectAsState()
     val installedApps by viewModel.installedApps.collectAsState()
     val isLoadingApps by viewModel.isLoadingApps.collectAsState()
     var showAppPickerDialog by remember { mutableStateOf(false) }
     var customPackageInput by remember { mutableStateOf("") }
 
+    var ageInput by remember(settings.userAgeYears) { mutableStateOf(settings.userAgeYears.toString()) }
+    var heightInput by remember(settings.userHeightCm) { mutableStateOf(settings.userHeightCm.toString()) }
+    var weightInput by remember(settings.userWeightKg) { mutableStateOf(settings.userWeightKg.toString()) }
+    var isMaleDraft by remember(settings.userIsMale) { mutableStateOf(settings.userIsMale) }
+    var profileSavedFeedback by remember { mutableStateOf(false) }
+
     DisposableEffect(lifecycleOwner) {
         val lifecycle = lifecycleOwner?.lifecycle
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationAccessGranted = viewModel.isNotificationListenerEnabled()
+                ignoringBatteryOptimizations = viewModel.isIgnoringBatteryOptimizations()
                 if (notificationAccessGranted && !viewModel.isNotificationListenerConnected.value) {
                     viewModel.requestNotificationListenerRebind()
                 }
@@ -245,6 +258,26 @@ fun SettingsScreen(viewModel: WatchViewModel) {
                 )
 
                 if (settings.notificationsEnabled) {
+                    SettingSwitchRow(
+                        title = "Не отправлять при включённом экране",
+                        subtitle = "Кроме входящих звонков",
+                        checked = settings.skipNotificationsWhenScreenOn,
+                        onCheckedChange = { viewModel.updateSettings(settings.copy(skipNotificationsWhenScreenOn = it)) }
+                    )
+
+                    SettingSwitchRow(
+                        title = "Учитывать системный «Не беспокоить»",
+                        subtitle = "Отключать пересылку при активном DND Android",
+                        checked = settings.respectSystemDnd,
+                        onCheckedChange = { viewModel.updateSettings(settings.copy(respectSystemDnd = it)) }
+                    )
+
+                    SettingSwitchRow(
+                        title = "Игнорировать беззвучные уведомления",
+                        subtitle = "Пропускать тихие и фоновые оповещения",
+                        checked = settings.ignoreSilentNotifications,
+                        onCheckedChange = { viewModel.updateSettings(settings.copy(ignoreSilentNotifications = it)) }
+                    )
                     // --- Scheduled Quiet Hours (DND) ---
                     SettingSwitchRow(
                         title = "Отключение по графику (тихие часы)",
@@ -555,6 +588,273 @@ fun SettingsScreen(viewModel: WatchViewModel) {
             }
         }
 
+        // --- Background Reliability & Auto-start Card (FR-01) ---
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = if (ignoringBatteryOptimizations) StatusConnected else StatusConnecting
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Фоновая работа и автозапуск",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                SettingSwitchRow(
+                    title = "Автозапуск после перезагрузки",
+                    subtitle = "Подключать сохранённые часы после ребута и обновления",
+                    checked = settings.autoStartOnBoot,
+                    onCheckedChange = { viewModel.updateSettings(settings.copy(autoStartOnBoot = it)) }
+                )
+
+                Text(
+                    text = if (ignoringBatteryOptimizations) {
+                        "Оптимизация батареи отключена — фоновая служба защищена от выгрузки Android."
+                    } else {
+                        "Включена системная оптимизация батареи: Android может останавливать переподключение и уведомления."
+                    },
+                    fontSize = 12.sp,
+                    color = if (ignoringBatteryOptimizations) StatusConnected else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (!ignoringBatteryOptimizations) {
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                context.startActivity(intent)
+                            } catch (_: ActivityNotFoundException) {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Отключить оптимизацию батареи", color = PrimaryCyan)
+                    }
+                }
+
+                Text(
+                    text = "Совет для Xiaomi/HyperOS, Samsung One UI и Huawei EMUI: в настройках приложения выберите режим батареи «Без ограничений» и разрешите автозапуск.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // --- User Profile & Daily Step Goal Card (FR-02) ---
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Person, contentDescription = null, tint = PrimaryCyan)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Профиль и цель активности",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // Step goal stepper + presets
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Цель шагов в день",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${settings.stepGoal} шагов",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryCyan
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val updated = (settings.stepGoal - 500).coerceIn(1_000, 100_000)
+                                viewModel.updateSettings(settings.copy(stepGoal = updated))
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("−500", color = PrimaryCyan, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val updated = (settings.stepGoal + 500).coerceIn(1_000, 100_000)
+                                viewModel.updateSettings(settings.copy(stepGoal = updated))
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("+500", color = PrimaryCyan, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(6000, 8000, 10000, 12000).forEach { preset ->
+                        val label = "${preset / 1000}k"
+                        FilterChip(
+                            selected = settings.stepGoal == preset,
+                            onClick = { viewModel.updateSettings(settings.copy(stepGoal = preset)) },
+                            label = { Text(label, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = PrimaryCyan.copy(alpha = 0.2f),
+                                selectedLabelColor = PrimaryCyan
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Gender
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Пол:",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilterChip(
+                        selected = isMaleDraft,
+                        onClick = {
+                            isMaleDraft = true
+                            profileSavedFeedback = false
+                        },
+                        label = { Text("Муж.") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = PrimaryCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = PrimaryCyan
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = !isMaleDraft,
+                        onClick = {
+                            isMaleDraft = false
+                            profileSavedFeedback = false
+                        },
+                        label = { Text("Жен.") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = PrimaryCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = PrimaryCyan
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Age, Height, Weight
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = ageInput,
+                        onValueChange = {
+                            if (it.length <= 3) {
+                                ageInput = it.filter { ch -> ch.isDigit() }
+                                profileSavedFeedback = false
+                            }
+                        },
+                        label = { Text("Возраст", fontSize = 11.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = heightInput,
+                        onValueChange = {
+                            if (it.length <= 3) {
+                                heightInput = it.filter { ch -> ch.isDigit() }
+                                profileSavedFeedback = false
+                            }
+                        },
+                        label = { Text("Рост (см)", fontSize = 11.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = weightInput,
+                        onValueChange = {
+                            if (it.length <= 3) {
+                                weightInput = it.filter { ch -> ch.isDigit() }
+                                profileSavedFeedback = false
+                            }
+                        },
+                        label = { Text("Вес (кг)", fontSize = 11.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                SettingSwitchRow(
+                    title = "Метрические единицы (км, кг)",
+                    subtitle = "Выключите для отображения дистанции в милях",
+                    checked = settings.useMetricUnits,
+                    onCheckedChange = { viewModel.updateSettings(settings.copy(useMetricUnits = it)) }
+                )
+
+                Button(
+                    onClick = {
+                        val age = ageInput.toIntOrNull()?.coerceIn(5, 120) ?: settings.userAgeYears
+                        val height = heightInput.toIntOrNull()?.coerceIn(80, 230) ?: settings.userHeightCm
+                        val weight = weightInput.toIntOrNull()?.coerceIn(25, 220) ?: settings.userWeightKg
+                        ageInput = age.toString()
+                        heightInput = height.toString()
+                        weightInput = weight.toString()
+                        viewModel.updateSettings(
+                            settings.copy(
+                                userAgeYears = age,
+                                userIsMale = isMaleDraft,
+                                userHeightCm = height,
+                                userWeightKg = weight
+                            )
+                        )
+                        viewModel.syncUserProfileAndGoal()
+                        profileSavedFeedback = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan)
+                ) {
+                    Text(
+                        text = if (profileSavedFeedback) "Сохранено и отправлено" else "Сохранить и отправить на часы",
+                        color = Color.Black,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
         // --- Watch Preferences Card ---
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -579,6 +879,37 @@ fun SettingsScreen(viewModel: WatchViewModel) {
                     checked = settings.is24HourFormat,
                     onCheckedChange = { viewModel.updateSettings(settings.copy(is24HourFormat = it)) }
                 )
+
+                SettingSwitchRow(
+                    title = "Автозамер пульса",
+                    subtitle = "Периодическое измерение пульса часами (0x19)",
+                    checked = settings.autoHeartRateEnabled,
+                    onCheckedChange = { viewModel.updateSettings(settings.copy(autoHeartRateEnabled = it)) }
+                )
+
+                if (settings.autoHeartRateEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(15, 30, 60).forEach { minutes ->
+                            FilterChip(
+                                selected = settings.autoHeartRateIntervalMinutes == minutes,
+                                onClick = {
+                                    viewModel.updateSettings(
+                                        settings.copy(autoHeartRateIntervalMinutes = minutes)
+                                    )
+                                },
+                                label = { Text("$minutes мин") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = PrimaryCyan.copy(alpha = 0.2f),
+                                    selectedLabelColor = PrimaryCyan
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
         }
 

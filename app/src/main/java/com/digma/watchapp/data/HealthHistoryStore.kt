@@ -2,9 +2,11 @@ package com.digma.watchapp.data
 
 import android.content.Context
 import com.digma.watchapp.model.ActivityPeriodSummary
+import com.digma.watchapp.model.BloodPressureSample
 import com.digma.watchapp.model.DailyActivityPoint
 import com.digma.watchapp.model.HeartRateSample
 import com.digma.watchapp.model.HourlyActivityPoint
+import com.digma.watchapp.model.SpO2Sample
 import com.digma.watchapp.model.SummaryPeriod
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -34,10 +36,18 @@ class HealthHistoryStore(context: Context) {
     private var isLoaded = false
 
     private val hrSamples = mutableListOf<HeartRateSample>()
+    private val spO2Samples = mutableListOf<SpO2Sample>()
+    private val bpSamples = mutableListOf<BloodPressureSample>()
     private val dailyMap = linkedMapOf<String, DailyRecord>()
 
     private val _heartRateHistory = MutableStateFlow<List<HeartRateSample>>(emptyList())
     val heartRateHistory: StateFlow<List<HeartRateSample>> = _heartRateHistory.asStateFlow()
+
+    private val _spO2History = MutableStateFlow<List<SpO2Sample>>(emptyList())
+    val spO2History: StateFlow<List<SpO2Sample>> = _spO2History.asStateFlow()
+
+    private val _bloodPressureHistory = MutableStateFlow<List<BloodPressureSample>>(emptyList())
+    val bloodPressureHistory: StateFlow<List<BloodPressureSample>> = _bloodPressureHistory.asStateFlow()
 
     private val _hourlyActivity = MutableStateFlow<List<HourlyActivityPoint>>(emptyList())
     val hourlyActivity: StateFlow<List<HourlyActivityPoint>> = _hourlyActivity.asStateFlow()
@@ -92,6 +102,61 @@ class HealthHistoryStore(context: Context) {
             hrSamples.sortBy { it.timestampMs }
             trimHeartRateSamplesLocked()
             saveHeartRateLocked()
+            publishFlowsLocked()
+        }
+    }
+
+    fun recordSpO2(percent: Int, timestampMs: Long = System.currentTimeMillis()) {
+        if (!isValidSpO2(percent)) return
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val last = spO2Samples.lastOrNull()
+            if (last != null &&
+                kotlin.math.abs(timestampMs - last.timestampMs) < HR_DEDUP_WINDOW_MS &&
+                last.percent == percent
+            ) {
+                return
+            }
+            val duplicateAtSameTime = spO2Samples.any {
+                kotlin.math.abs(it.timestampMs - timestampMs) < 5_000L && it.percent == percent
+            }
+            if (duplicateAtSameTime) return
+
+            spO2Samples.add(SpO2Sample(timestampMs = timestampMs, percent = percent))
+            spO2Samples.sortBy { it.timestampMs }
+            trimSpO2SamplesLocked()
+            saveSpO2Locked()
+            publishFlowsLocked()
+        }
+    }
+
+    fun recordBloodPressure(
+        systolic: Int,
+        diastolic: Int,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        if (!isValidBloodPressure(systolic, diastolic)) return
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val last = bpSamples.lastOrNull()
+            if (last != null &&
+                kotlin.math.abs(timestampMs - last.timestampMs) < HR_DEDUP_WINDOW_MS &&
+                last.systolic == systolic &&
+                last.diastolic == diastolic
+            ) {
+                return
+            }
+            val duplicateAtSameTime = bpSamples.any {
+                kotlin.math.abs(it.timestampMs - timestampMs) < 5_000L &&
+                    it.systolic == systolic &&
+                    it.diastolic == diastolic
+            }
+            if (duplicateAtSameTime) return
+
+            bpSamples.add(BloodPressureSample(timestampMs = timestampMs, systolic = systolic, diastolic = diastolic))
+            bpSamples.sortBy { it.timestampMs }
+            trimBloodPressureSamplesLocked()
+            saveBloodPressureLocked()
             publishFlowsLocked()
         }
     }
@@ -175,6 +240,8 @@ class HealthHistoryStore(context: Context) {
         synchronized(lock) {
             ensureLoadedLocked()
             hrSamples.clear()
+            spO2Samples.clear()
+            bpSamples.clear()
             dailyMap.clear()
             publishFlowsLocked()
         }
@@ -195,6 +262,8 @@ class HealthHistoryStore(context: Context) {
         val todayRecord = dailyMap[todayKey]
         val allRecords = dailyMap.values.toList()
         _heartRateHistory.value = hrSamples.toList()
+        _spO2History.value = spO2Samples.toList()
+        _bloodPressureHistory.value = bpSamples.toList()
         _hourlyActivity.value = buildHourlyPoints(todayRecord)
         _dailyActivity.value = buildDailyPoints(allRecords)
         _allDailyActivity.value = buildAllDailyPoints(allRecords)
@@ -206,6 +275,24 @@ class HealthHistoryStore(context: Context) {
         if (hrSamples.size > MAX_HR_SAMPLES) {
             val drop = hrSamples.size - MAX_HR_SAMPLES
             hrSamples.subList(0, drop).clear()
+        }
+    }
+
+    private fun trimSpO2SamplesLocked() {
+        val cutoff = System.currentTimeMillis() - MAX_RETENTION_DAYS * DAY_MS
+        spO2Samples.removeAll { it.timestampMs < cutoff }
+        if (spO2Samples.size > MAX_HR_SAMPLES) {
+            val drop = spO2Samples.size - MAX_HR_SAMPLES
+            spO2Samples.subList(0, drop).clear()
+        }
+    }
+
+    private fun trimBloodPressureSamplesLocked() {
+        val cutoff = System.currentTimeMillis() - MAX_RETENTION_DAYS * DAY_MS
+        bpSamples.removeAll { it.timestampMs < cutoff }
+        if (bpSamples.size > MAX_HR_SAMPLES) {
+            val drop = bpSamples.size - MAX_HR_SAMPLES
+            bpSamples.subList(0, drop).clear()
         }
     }
 
@@ -234,6 +321,43 @@ class HealthHistoryStore(context: Context) {
                 hrSamples.sortBy { it.timestampMs }
             } catch (_: Exception) {
                 hrSamples.clear()
+            }
+        }
+
+        val spo2Raw = prefs.getString(KEY_SPO2_SAMPLES, null)
+        if (!spo2Raw.isNullOrBlank()) {
+            try {
+                val arr = JSONArray(spo2Raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val ts = obj.optLong("t", 0L)
+                    val pct = obj.optInt("p", 0)
+                    if (ts > 0L && isValidSpO2(pct)) {
+                        spO2Samples.add(SpO2Sample(ts, pct))
+                    }
+                }
+                spO2Samples.sortBy { it.timestampMs }
+            } catch (_: Exception) {
+                spO2Samples.clear()
+            }
+        }
+
+        val bpRaw = prefs.getString(KEY_BP_SAMPLES, null)
+        if (!bpRaw.isNullOrBlank()) {
+            try {
+                val arr = JSONArray(bpRaw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val ts = obj.optLong("t", 0L)
+                    val sys = obj.optInt("s", 0)
+                    val dia = obj.optInt("d", 0)
+                    if (ts > 0L && isValidBloodPressure(sys, dia)) {
+                        bpSamples.add(BloodPressureSample(ts, sys, dia))
+                    }
+                }
+                bpSamples.sortBy { it.timestampMs }
+            } catch (_: Exception) {
+                bpSamples.clear()
             }
         }
 
@@ -286,6 +410,33 @@ class HealthHistoryStore(context: Context) {
         }
     }
 
+    private fun saveSpO2Locked() {
+        val snapshot = spO2Samples.toList()
+        ioScope.launch {
+            val arr = JSONArray()
+            for (sample in snapshot) {
+                arr.put(JSONObject().put("t", sample.timestampMs).put("p", sample.percent))
+            }
+            prefs.edit().putString(KEY_SPO2_SAMPLES, arr.toString()).apply()
+        }
+    }
+
+    private fun saveBloodPressureLocked() {
+        val snapshot = bpSamples.toList()
+        ioScope.launch {
+            val arr = JSONArray()
+            for (sample in snapshot) {
+                arr.put(
+                    JSONObject()
+                        .put("t", sample.timestampMs)
+                        .put("s", sample.systolic)
+                        .put("d", sample.diastolic)
+                )
+            }
+            prefs.edit().putString(KEY_BP_SAMPLES, arr.toString()).apply()
+        }
+    }
+
     private fun saveDailyLocked() {
         val snapshot = dailyMap.values.map { rec ->
             DailyRecord(
@@ -333,11 +484,18 @@ class HealthHistoryStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "digma_health_history"
         private const val KEY_HR_SAMPLES = "hr_samples"
+        private const val KEY_SPO2_SAMPLES = "spo2_samples"
+        private const val KEY_BP_SAMPLES = "bp_samples"
         private const val KEY_DAILY_RECORDS = "daily_records"
         private const val MAX_HR_SAMPLES = 500
         private const val MAX_RETENTION_DAYS = 60
         private const val DAY_MS = 24 * 60 * 60 * 1000L
         private const val HR_DEDUP_WINDOW_MS = 15_000L
+
+        internal fun isValidSpO2(percent: Int): Boolean = percent in 80..100
+
+        internal fun isValidBloodPressure(systolic: Int, diastolic: Int): Boolean =
+            systolic in 60..250 && diastolic in 30..180 && systolic > diastolic
 
         internal fun applyCurrentActivityToRecord(
             record: DailyRecord,

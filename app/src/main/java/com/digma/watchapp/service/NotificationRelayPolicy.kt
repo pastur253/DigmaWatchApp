@@ -13,6 +13,7 @@ data class NotificationPresetApp(
 object NotificationRelayPolicy {
 
     const val CATEGORY_CALL = "call"
+    const val CATEGORY_MISSED_CALL = "missed_call"
 
     private const val MAX_TITLE_CHARS = 64
     private const val MAX_BODY_CHARS = 220
@@ -95,7 +96,11 @@ object NotificationRelayPolicy {
         isOngoing: Boolean,
         isGroupSummary: Boolean,
         settings: WatchSettings,
-        currentTimestampMs: Long = System.currentTimeMillis()
+        currentTimestampMs: Long = System.currentTimeMillis(),
+        isScreenInteractive: Boolean = false,
+        isSystemDndActive: Boolean = false,
+        isSilentNotification: Boolean = false,
+        isMissedCall: Boolean = false
     ): Decision {
         if (!settings.notificationsEnabled) {
             return Decision.Skip("уведомления выключены", logToDiagnostics = false)
@@ -120,18 +125,36 @@ object NotificationRelayPolicy {
             }
         }
 
+        if (settings.respectSystemDnd && isSystemDndActive) {
+            return Decision.Skip("активен системный режим «Не беспокоить»", logToDiagnostics = true)
+        }
+
         val pkg = packageName?.trim().orEmpty()
         if (pkg.isEmpty() || pkg == ownPackageName) {
             return Decision.Skip("собственное уведомление", logToDiagnostics = false)
         }
 
-        val type = classifyNotificationType(pkg, category)
+        val type = classifyNotificationType(pkg, category, isMissedCall = isMissedCall)
         // Incoming call notifications (Dialer/Telecom/VoIP) typically carry FLAG_ONGOING_EVENT.
         if (isOngoing && type != DigmaProtocolCodec.NotificationType.CALL) {
             return Decision.Skip("постоянное фоновое уведомление", logToDiagnostics = false)
         }
+        // Incoming calls wake the phone screen, so never suppress them when screen is on.
+        if (settings.skipNotificationsWhenScreenOn &&
+            isScreenInteractive &&
+            type != DigmaProtocolCodec.NotificationType.CALL
+        ) {
+            return Decision.Skip("экран телефона включён", logToDiagnostics = true)
+        }
+        if (settings.ignoreSilentNotifications &&
+            isSilentNotification &&
+            type != DigmaProtocolCodec.NotificationType.CALL
+        ) {
+            return Decision.Skip("беззвучное уведомление", logToDiagnostics = true)
+        }
         val typeAllowed = when (type) {
-            DigmaProtocolCodec.NotificationType.CALL -> {
+            DigmaProtocolCodec.NotificationType.CALL,
+            DigmaProtocolCodec.NotificationType.MISSED_CALL -> {
                 if (!settings.forwardCalls) {
                     return Decision.Skip("пересылка звонков выключена", logToDiagnostics = true)
                 }
@@ -153,7 +176,6 @@ object NotificationRelayPolicy {
                     return Decision.Skip("пакет $pkg не в белом списке", logToDiagnostics = true)
                 }
             }
-            else -> false
         }
 
         if (isGroupSummary && typeAllowed) {
@@ -185,10 +207,14 @@ object NotificationRelayPolicy {
 
     fun classifyNotificationType(
         packageName: String,
-        category: String?
+        category: String?,
+        isMissedCall: Boolean = false
     ): DigmaProtocolCodec.NotificationType {
         val pkgLower = packageName.lowercase()
         return when {
+            isMissedCall || category == CATEGORY_MISSED_CALL ->
+                DigmaProtocolCodec.NotificationType.MISSED_CALL
+
             category == CATEGORY_CALL ||
                 pkgLower.contains("dialer") ||
                 pkgLower.contains("telecom") ||

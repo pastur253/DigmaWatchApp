@@ -171,4 +171,21 @@ class HealthHistoryAggregationTest {
         assertEquals(250, existing.deltaHourlySteps[14])
         assertEquals(3000, existing.deltaHourlySteps[10])
     }
+
+    @Test
+    fun `isValidSpO2 and isValidBloodPressure enforce sensor bounds`() {
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidSpO2(79))
+        org.junit.Assert.assertTrue(HealthHistoryStore.isValidSpO2(80))
+        org.junit.Assert.assertTrue(HealthHistoryStore.isValidSpO2(98))
+        org.junit.Assert.assertTrue(HealthHistoryStore.isValidSpO2(100))
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidSpO2(101))
+
+        org.junit.Assert.assertTrue(HealthHistoryStore.isValidBloodPressure(120, 80))
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidBloodPressure(80, 80))
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidBloodPressure(70, 90))
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidBloodPressure(59, 40))
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidBloodPressure(251, 90))
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidBloodPressure(120, 29))
+        org.junit.Assert.assertFalse(HealthHistoryStore.isValidBloodPressure(200, 181))
+    }
 }

@@ -75,6 +75,7 @@ fun DashboardScreen(
 ) {
     val connectionState by viewModel.connectionState.collectAsState()
     val metrics by viewModel.healthMetrics.collectAsState()
+    val settings by viewModel.settings.collectAsState()
     val heartRateHistory by viewModel.heartRateHistory.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val savedDevice by viewModel.savedDevice.collectAsState()
@@ -299,23 +300,38 @@ fun DashboardScreen(
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        val distanceKm = String.format(Locale.US, "%.2f", metrics.distanceMeters / 1000.0)
-                        Text(text = "$distanceKm км", fontWeight = FontWeight.Bold)
-                        Text(
-                            text = if (metrics.distanceMeters in 1..999) {
-                                "Дистанция (${metrics.distanceMeters} м)"
-                            } else {
-                                "Дистанция"
-                            },
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (settings.useMetricUnits) {
+                            val distanceKm = String.format(Locale.US, "%.2f", metrics.distanceMeters / 1000.0)
+                            Text(text = "$distanceKm км", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (metrics.distanceMeters in 1..999) {
+                                    "Дистанция (${metrics.distanceMeters} м)"
+                                } else {
+                                    "Дистанция"
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            val miles = metrics.distanceMeters / 1609.344
+                            val feet = (metrics.distanceMeters * 3.28084).toInt()
+                            Text(text = String.format(Locale.US, "%.2f mi", miles), fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (metrics.distanceMeters in 1..400) {
+                                    "Дистанция ($feet ft)"
+                                } else {
+                                    "Дистанция"
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // --- Heart Rate & SpO2 Card ---
+        // --- Health (PPG) Card: Heart Rate, SpO2, Blood Pressure, Stress/Fatigue ---
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -331,52 +347,44 @@ fun DashboardScreen(
                         Icon(Icons.Default.Favorite, contentDescription = null, tint = HeartRateRed)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Пульс и Кислород (SpO2)",
+                            text = "Здоровье (PPG)",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 16.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
 
-                    if (isConnected) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!metrics.isMeasuringHeartRate) {
-                                IconButton(
-                                    onClick = { viewModel.queryHeartRateHistory() },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = "Синхронизировать пульс",
-                                        tint = PrimaryCyan
-                                    )
-                                }
-                            }
-                            Button(
-                                onClick = { viewModel.toggleHeartRate() },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (metrics.isMeasuringHeartRate) HeartRateRed else PrimaryCyan
-                                )
-                            ) {
-                                Text(
-                                    text = if (metrics.isMeasuringHeartRate) "Стоп" else "Замер",
-                                    color = Color.Black
-                                )
-                            }
+                    if (isConnected && !metrics.isMeasuringHeartRate && !metrics.isMeasuringCombinedPpg) {
+                        IconButton(
+                            onClick = { viewModel.queryHeartRateHistory() },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Синхронизировать пульс",
+                                tint = PrimaryCyan
+                            )
                         }
                     }
                 }
 
                 if (metrics.isMeasuringHeartRate) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Идёт замер пульса (держите часы плотно на запястье)...",
                         fontSize = 12.sp,
                         color = PrimaryCyan
                     )
+                } else if (metrics.isMeasuringCombinedPpg) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Идёт замер SpO₂ и АД (держите руку неподвижно)...",
+                        fontSize = 12.sp,
+                        color = PrimaryCyan
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -385,21 +393,95 @@ fun DashboardScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = if (metrics.heartRateBpm > 0) "${metrics.heartRateBpm}" else "--",
-                            fontSize = 28.sp,
+                            fontSize = 26.sp,
                             fontWeight = FontWeight.Bold,
                             color = HeartRateRed
                         )
-                        Text(text = "Пульс (уд/мин)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(text = "Пульс (уд/мин)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = if (metrics.spO2Percent > 0) "${metrics.spO2Percent}%" else "--",
-                            fontSize = 28.sp,
+                            fontSize = 26.sp,
                             fontWeight = FontWeight.Bold,
                             color = PrimaryCyan
                         )
-                        Text(text = "Кислород SpO2", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(text = "SpO₂", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val bpText = if (metrics.systolicMmHg > 0 && metrics.diastolicMmHg > 0) {
+                            "${metrics.systolicMmHg}/${metrics.diastolicMmHg}"
+                        } else {
+                            "--/--"
+                        }
+                        Text(
+                            text = bpText,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = StepsOrange
+                        )
+                        Text(text = "АД (мм рт. ст.)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                if (metrics.stressLevel > 0 || metrics.fatigueLevel > 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        if (metrics.stressLevel > 0) {
+                            Text(
+                                text = "Стресс: ${metrics.stressLevel}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (metrics.fatigueLevel > 0) {
+                            Text(
+                                text = "Усталость: ${metrics.fatigueLevel}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                if (isConnected) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.toggleHeartRate() },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (metrics.isMeasuringHeartRate) HeartRateRed else PrimaryCyan
+                            )
+                        ) {
+                            Text(
+                                text = if (metrics.isMeasuringHeartRate) "Стоп" else "Пульс",
+                                color = Color.Black,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.toggleCombinedPpg() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (metrics.isMeasuringCombinedPpg) "Стоп" else "SpO₂ / АД",
+                                color = if (metrics.isMeasuringCombinedPpg) HeartRateRed else PrimaryCyan,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
@@ -407,6 +489,13 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     HeartRateSparkline(samples = heartRateHistory)
                 }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Показатели SpO₂ и АД носят справочный характер и не являются медицинскими измерениями.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

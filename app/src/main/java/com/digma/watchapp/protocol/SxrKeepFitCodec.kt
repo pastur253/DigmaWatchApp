@@ -180,14 +180,27 @@ object SxrKeepFitCodec {
         ageYears: Int = 30,
         isMale: Boolean = true,
         heightCm: Int = 175,
-        weightKg: Int = 75
+        weightKg: Int = 75,
+        isMetric: Boolean = true
     ): ByteArray = frame(CMD_USER_INFO) { packet ->
-        val age = ageYears.coerceIn(0, 127)
+        val age = ageYears.coerceIn(1, 127)
         packet[1] = (age or if (isMale) 0x80 else 0x00).toByte()
-        packet[2] = heightCm.coerceIn(0, 255).toByte()
-        packet[3] = weightKg.coerceIn(0, 255).toByte()
-        packet[4] = 0x00 // metric
+        packet[2] = heightCm.coerceIn(50, 250).toByte()
+        packet[3] = weightKg.coerceIn(20, 250).toByte()
+        packet[4] = if (isMetric) 0x00 else 0x01
     }
+
+    /** Builds a `0x1A` daily step goal update (`bytes[1..4]` = goal `u32le`). */
+    fun buildStepGoalPacket(stepGoal: Int): ByteArray = frame(CMD_GOAL) { packet ->
+        writeU32Le(packet, 1, stepGoal.coerceIn(1_000, 100_000).toLong())
+    }
+
+    /** Builds a `0x19` automatic heart-rate monitoring config (`byte[1]` = enabled, `byte[2]` = interval min). */
+    fun buildAutoHeartRatePacket(enabled: Boolean, intervalMinutes: Int = 30): ByteArray =
+        frame(CMD_AUTO_HEART) { packet ->
+            packet[1] = if (enabled) 0x01 else 0x00
+            packet[2] = if (enabled) intervalMinutes.coerceIn(5, 240).toByte() else 0x00
+        }
 
     fun buildBatteryQueryPacket(): ByteArray = frame(CMD_BATTERY)
 

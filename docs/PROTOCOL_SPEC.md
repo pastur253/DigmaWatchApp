@@ -33,7 +33,7 @@ Standard Bluetooth SIG services (`0x180F` Battery Level `0x2A19`, `0x180D` Heart
 | Opcode | Name | Direction | Description |
 |--------|------|-----------|-------------|
 | `0x01` | `CMD_TIME_SYNC` | Both | `bytes[1..4]` = local wall-clock epoch (`u32le`, `utcSeconds + tzOffsetSeconds`), `byte[5]` = signed whole-hour UTC offset (`i8`). |
-| `0x02` | `CMD_USER_INFO` | TX / ACK | `byte[1]` = age (`0..127`) \| gender (`0x80` male), `byte[2]` = height (cm), `byte[3]` = weight (kg), `byte[4]` = units (`0x00` metric). |
+| `0x02` | `CMD_USER_INFO` | TX / ACK | `byte[1]` = age (`1..127`) \| gender (`0x80` male), `byte[2]` = height (cm, `50..250`), `byte[3]` = weight (kg, `20..250`), `byte[4]` = units (`0x00` metric, `0x01` imperial). |
 | `0x03` | `CMD_CURRENT_SPORT` | Both | Smartwatches use 3-byte `u24le` fields: steps `[5..7]`, distance m `[8..10]`, calories `[11..13]`. Some ring revisions use 4-byte `u32le` fields (`[5..8]`, `[9..12]`, `[13..16]`). |
 | `0x04` | `CMD_FIND_WATCH` | Both | `byte[1]` = vibration intensity (`0x0A` default). |
 | `0x06` | `CMD_WATCH_ACTION` | RX | `byte[1]`: `1` = Find Phone, `2` = Camera Shutter, `16` = Play/Pause, `32` = Next Track, `64` = Previous Track. |
@@ -44,6 +44,8 @@ Standard Bluetooth SIG services (`0x180F` Battery Level `0x2A19`, `0x180D` Heart
 | `0x14` | `CMD_HEART_RATE_START` | Both | Start live HR: `bytes[1..4]` = reference `u32le` (default `0xB4` = 180s), `byte[5]` = mode (`1` = active). RX carries live BPM (either `[5]` or `[6]` for status-prefixed timestamp frames). |
 | `0x15` | `CMD_HEART_RATE_STOP` | TX / ACK | `byte[5]` = mode (`1`). |
 | `0x16` | `CMD_HEART_RATE_HISTORY` | Both | TX: `bytes[1..4]` = `sinceEpochSeconds` (`u32le`). RX: base epoch + BPM samples (control frames with `sub` in `0xF0/0xAA/0xFF` carry no samples). |
+| `0x19` | `CMD_AUTO_HEART` | TX / ACK | Auto HR monitoring: `byte[1]` = enabled (`1`/`0`), `byte[2]` = interval in minutes (`5..240`, `0` when disabled). |
+| `0x1A` | `CMD_GOAL` | TX / ACK | Daily step goal: `bytes[1..4]` = step goal (`u32le`, `1000..100000`). |
 | `0x20` | `CMD_BAND_FUNCTION` | Both | RX: capability bitmask (`bytes[1..]`). |
 | `0x23` | `CMD_SENSOR_MODE` | TX / ACK | Combined PPG mode: `byte[1]` = `0` (stop), `1` (BP+HR), `2` (SpO2+HR+BP). |
 | `0x24` | `CMD_COMBINED_SENSOR` | RX | `[1]` HR, `[2]` systolic, `[3]` diastolic, `[4]` SpO2, `[5]` fatigue, `[6]` stress. |

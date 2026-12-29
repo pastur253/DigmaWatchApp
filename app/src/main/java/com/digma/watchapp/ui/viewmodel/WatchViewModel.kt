@@ -1,8 +1,10 @@
 package com.digma.watchapp.ui.viewmodel
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -13,10 +15,12 @@ import com.digma.watchapp.ble.BleConnectionState
 import com.digma.watchapp.ble.WatchProtocolMode
 import com.digma.watchapp.model.ActivityPeriodSummary
 import com.digma.watchapp.model.AppItem
+import com.digma.watchapp.model.BloodPressureSample
 import com.digma.watchapp.model.DailyActivityPoint
 import com.digma.watchapp.model.HealthMetrics
 import com.digma.watchapp.model.HeartRateSample
 import com.digma.watchapp.model.HourlyActivityPoint
+import com.digma.watchapp.model.SpO2Sample
 import com.digma.watchapp.model.SummaryPeriod
 import com.digma.watchapp.model.WatchDevice
 import com.digma.watchapp.model.WatchSettings
@@ -54,6 +58,8 @@ class WatchViewModel : ViewModel() {
     val detectedProtocol: StateFlow<WatchProtocolMode> = bleManager.detectedProtocol
     val deviceFirmware: StateFlow<String?> = bleManager.deviceFirmware
     val heartRateHistory: StateFlow<List<HeartRateSample>> = bleManager.heartRateHistory
+    val spO2History: StateFlow<List<SpO2Sample>> = bleManager.spO2History
+    val bloodPressureHistory: StateFlow<List<BloodPressureSample>> = bleManager.bloodPressureHistory
     val hourlyActivity: StateFlow<List<HourlyActivityPoint>> = bleManager.hourlyActivity
     val dailyActivity: StateFlow<List<DailyActivityPoint>> = bleManager.dailyActivity
     val allDailyActivity: StateFlow<List<DailyActivityPoint>> = bleManager.allDailyActivity
@@ -228,6 +234,24 @@ class WatchViewModel : ViewModel() {
     fun toggleHeartRate() {
         val currentlyMeasuring = healthMetrics.value.isMeasuringHeartRate
         bleManager.toggleHeartRateMeasurement(!currentlyMeasuring)
+    }
+
+    fun toggleCombinedPpg() {
+        val currentlyMeasuring = healthMetrics.value.isMeasuringCombinedPpg
+        bleManager.toggleCombinedPpgMeasurement(!currentlyMeasuring)
+    }
+
+    fun syncUserProfileAndGoal(): Boolean {
+        return bleManager.syncUserProfileAndGoal()
+    }
+
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        return try {
+            val pm = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(app.packageName) == true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun updateSettings(newSettings: WatchSettings) {

@@ -104,6 +104,79 @@ class SxrKeepFitCodecTest {
     }
 
     @Test
+    fun `buildUserInfoPacket encodes gender bit, clamped metrics, and unit system`() {
+        val maleMetric = SxrKeepFitCodec.buildUserInfoPacket(
+            ageYears = 34,
+            isMale = true,
+            heightCm = 180,
+            weightKg = 78,
+            isMetric = true
+        )
+        assertEquals(20, maleMetric.size)
+        assertEquals(0x02.toByte(), maleMetric[0])
+        assertEquals((34 or 0x80).toByte(), maleMetric[1])
+        assertEquals(180.toByte(), maleMetric[2])
+        assertEquals(78.toByte(), maleMetric[3])
+        assertEquals(0x00.toByte(), maleMetric[4])
+
+        val femaleImperialClamped = SxrKeepFitCodec.buildUserInfoPacket(
+            ageYears = 0,
+            isMale = false,
+            heightCm = 300,
+            weightKg = 10,
+            isMetric = false
+        )
+        assertEquals(0x02.toByte(), femaleImperialClamped[0])
+        assertEquals(1.toByte(), femaleImperialClamped[1])
+        assertEquals(250.toByte(), femaleImperialClamped[2])
+        assertEquals(20.toByte(), femaleImperialClamped[3])
+        assertEquals(0x01.toByte(), femaleImperialClamped[4])
+    }
+
+    @Test
+    fun `buildStepGoalPacket encodes opcode 0x1A u32le with safe clamping`() {
+        val goal = SxrKeepFitCodec.buildStepGoalPacket(12_000)
+        assertEquals(20, goal.size)
+        assertEquals(0x1A.toByte(), goal[0])
+        val decoded = (goal[1].toLong() and 0xFFL) or
+            ((goal[2].toLong() and 0xFFL) shl 8) or
+            ((goal[3].toLong() and 0xFFL) shl 16) or
+            ((goal[4].toLong() and 0xFFL) shl 24)
+        assertEquals(12_000L, decoded)
+
+        val clampedLow = SxrKeepFitCodec.buildStepGoalPacket(200)
+        val decodedLow = (clampedLow[1].toLong() and 0xFFL) or
+            ((clampedLow[2].toLong() and 0xFFL) shl 8) or
+            ((clampedLow[3].toLong() and 0xFFL) shl 16) or
+            ((clampedLow[4].toLong() and 0xFFL) shl 24)
+        assertEquals(1_000L, decodedLow)
+
+        val clampedHigh = SxrKeepFitCodec.buildStepGoalPacket(250_000)
+        val decodedHigh = (clampedHigh[1].toLong() and 0xFFL) or
+            ((clampedHigh[2].toLong() and 0xFFL) shl 8) or
+            ((clampedHigh[3].toLong() and 0xFFL) shl 16) or
+            ((clampedHigh[4].toLong() and 0xFFL) shl 24)
+        assertEquals(100_000L, decodedHigh)
+    }
+
+    @Test
+    fun `buildAutoHeartRatePacket encodes opcode 0x19 enabled flag and interval`() {
+        val enabled = SxrKeepFitCodec.buildAutoHeartRatePacket(enabled = true, intervalMinutes = 15)
+        assertEquals(20, enabled.size)
+        assertEquals(0x19.toByte(), enabled[0])
+        assertEquals(0x01.toByte(), enabled[1])
+        assertEquals(15.toByte(), enabled[2])
+
+        val clamped = SxrKeepFitCodec.buildAutoHeartRatePacket(enabled = true, intervalMinutes = 2)
+        assertEquals(5.toByte(), clamped[2])
+
+        val disabled = SxrKeepFitCodec.buildAutoHeartRatePacket(enabled = false, intervalMinutes = 60)
+        assertEquals(0x19.toByte(), disabled[0])
+        assertEquals(0x00.toByte(), disabled[1])
+        assertEquals(0x00.toByte(), disabled[2])
+    }
+
+    @Test
     fun `buildNotificationPackets chunks Cyrillic UTF-8 cleanly without splitting codepoints`() {
         val title = "Телеграм Сообщение"
         val message = "Привет! Проверка длинного русского текста для часов Digma D3L."

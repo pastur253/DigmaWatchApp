@@ -9,7 +9,7 @@
 | Параметр | Значение |
 |---|---|
 | `applicationId` / `namespace` | `com.digma.watchapp` |
-| Текущая версия | `0.1.4` (`versionCode = 13`) |
+| Текущая версия | `0.1.5` (`versionCode = 14`) |
 | Android SDK | `minSdk = 26`, `targetSdk = 35`, `compileSdk = 35` |
 | Стек | Kotlin `2.0.21`, AGP `8.7.3`, Jetpack Compose + Material 3 (BOM `2024.11.00`), Coroutines `1.9.0` |
 | JDK / Gradle | Java `17`, Gradle Wrapper `8.11.1` |
@@ -58,6 +58,7 @@
 | `gradle.properties` | JVM-аргументы Gradle (`-Xmx2048m`, UTF-8, `android.useAndroidX=true`) |
 | `local.properties` | Локальный путь к Android SDK (`sdk.dir`), игнорируется Git |
 | `keystore/GITHUB_SECRETS_GUIDE.md` | Инструкция по настройке секретов GitHub Actions (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) и локального `keystore.properties` |
+| `CHANGELOG.md` | История изменений по версиям (Keep a Changelog) |
 | `.github/workflows/android.yml` | CI/CD: проверка тега, строгая проверка секретов на релизных тегах, `test`, `lintDebug`, сборка Debug/Release APK и публикация релиза на теги `v*` |
 | `.github/ISSUE_TEMPLATE/bug_report.yml` | Шаблон баг-репорта с полем для логов из `BLE Диагностика` |
 
@@ -65,8 +66,8 @@
 
 #### Корневой пакет, модели и локальное хранилище
 - `DigmaApp.kt` — `Application`: хранит `bleManager`, `bleScanner`, `updateManager`, `settings` (`SharedPreferences`), проверяет доступ к уведомлениям.
-- `model/Models.kt` — data-классы `WatchDevice`, `HealthMetrics`, `WatchSettings` (`DEFAULT_ALLOWED_PACKAGES`, тихие часы `quietHours*`, 24-часовой формат), `SummaryPeriod`, `ActivityPeriodSummary`, `AppItem` (`icon: ImageBitmap?`), `HeartRateSample`, `HourlyActivityPoint`, `DailyActivityPoint`.
-- `data/HealthHistoryStore.kt` — асинхронное локальное хранилище истории пульса и активности в `SharedPreferences("digma_health_history")` (до 60 дней, до 500 замеров пульса), дедупликация и расчёт сводки за неделю/месяц (`calculateSummary`).
+- `model/Models.kt` — data-классы `WatchDevice`, `HealthMetrics` (включая АД/стресс/усталость и флаг замера SpO₂/АД), `WatchSettings` (профиль, цель шагов, единицы измерения, автозапуск, автозамер пульса, умные фильтры уведомлений, тихие часы, 24-часовой формат), `SummaryPeriod`, `ActivityPeriodSummary`, `AppItem`, `HeartRateSample`, `SpO2Sample`, `BloodPressureSample`, `HourlyActivityPoint`, `DailyActivityPoint`.
+- `data/HealthHistoryStore.kt` — асинхронное локальное хранилище истории пульса, SpO₂, АД и активности в `SharedPreferences("digma_health_history")` (до 60 дней, до 500 замеров каждого PPG-типа), дедупликация и расчёт сводки за неделю/месяц (`calculateSummary`).
 
 #### `ble/` — Bluetooth Low Energy
 - `ble/BleConnectionState.kt` — `sealed class BleConnectionState` (`Disconnected`, `Scanning`, `Connecting`, `Connected`, `Syncing`, `Error`).
@@ -81,9 +82,10 @@
 - `protocol/DigmaProtocolCodec.kt` — legacy-кодек с заголовком `0xAB` (и `0x5A` RX) и XOR-чексуммой.
 
 #### `service/` — Системные и фоновые службы
+- `service/BootCompletedReceiver.kt` — автозапуск `WatchSyncService` и rebind `NotificationCollectorService` после `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` при наличии сохранённых часов.
 - `service/WatchSyncService.kt` — `ForegroundService` (`connectedDevice`) с безопасным запуском на Android 14–15, периодической синхронизацией (15 мин), watchdog переподключения и обработкой событий с часов (поиск телефона, управление музыкой).
-- `service/NotificationCollectorService.kt` — `NotificationListenerService` с поддержкой `MessagingStyle` и дедупликации.
-- `service/NotificationRelayPolicy.kt` — чистая логика фильтрации (`evaluateDecision`, тихие часы `isQuietHoursActive`), классификации (`CALL` / `SMS` / `APP_MESSAGE`), списка популярных мессенджеров и нормализации текста.
+- `service/NotificationCollectorService.kt` — `NotificationListenerService` с поддержкой `MessagingStyle`, проверкой экрана/DND/тихих уведомлений и дедупликации.
+- `service/NotificationRelayPolicy.kt` — чистая логика фильтрации (`evaluateDecision`, тихие часы `isQuietHoursActive`, экран/DND/беззвучные), классификации (`CALL` / `MISSED_CALL` / `SMS` / `APP_MESSAGE`), списка популярных мессенджеров и нормализации текста.
 
 #### `ui/` — Интерфейс (Compose + Material 3)
 - `ui/MainActivity.kt` — точка входа Activity, запрос runtime-разрешений, 4 вкладки (`DASHBOARD`, `SCAN`, `HISTORY`, `SETTINGS`), интеграция `UpdateDialog`.
@@ -107,6 +109,7 @@
 ### Тесты, документация и инструменты
 - `app/src/test/java/com/digma/watchapp/` — 5 наборов JVM unit-тестов (`HealthHistoryAggregationTest`, `DigmaProtocolCodecTest`, `SxrKeepFitCodecTest`, `NotificationRelayPolicyTest`, `UpdateVersionCompareTest`).
 - `docs/PROTOCOL_SPEC.md` — спецификация протоколов SXR/KeepFit (`000056ff`) и legacy `0xAB` (`0000fff0`).
+- `docs/REQUIREMENTS.md` — сравнительный анализ приложений-компаньонов, возможностей Digma Smartline D3 и приоритизированные требования к приложению.
 - `docs/assets/` — исходные SVG/PNG иконки приложения.
 - `scripts/ble_inspector.py` + `scripts/requirements.txt` — Python-утилита на `bleak` с поддержкой SXR `000056ff` и legacy `0xAB`.
 

@@ -16,19 +16,36 @@ data class HealthMetrics(
     val distanceMeters: Int = 0,
     val heartRateBpm: Int = 0,
     val spO2Percent: Int = 0,
+    val systolicMmHg: Int = 0,
+    val diastolicMmHg: Int = 0,
+    val stressLevel: Int = 0,
+    val fatigueLevel: Int = 0,
     val batteryPercent: Int = 0,
     val isMeasuringHeartRate: Boolean = false,
+    val isMeasuringCombinedPpg: Boolean = false,
     val lastSyncTimestamp: Long = 0L
 )
 
 data class WatchSettings(
     val is24HourFormat: Boolean = true,
+    val autoStartOnBoot: Boolean = true,
+    val stepGoal: Int = 10000,
+    val userAgeYears: Int = 30,
+    val userIsMale: Boolean = true,
+    val userHeightCm: Int = 175,
+    val userWeightKg: Int = 75,
+    val useMetricUnits: Boolean = true,
+    val autoHeartRateEnabled: Boolean = false,
+    val autoHeartRateIntervalMinutes: Int = 30,
     val notificationsEnabled: Boolean = true,
     val forwardCalls: Boolean = true,
     val forwardSms: Boolean = true,
     val forwardApps: Boolean = true,
     val forwardAllApps: Boolean = true,
     val allowedPackages: Set<String> = DEFAULT_ALLOWED_PACKAGES,
+    val skipNotificationsWhenScreenOn: Boolean = false,
+    val respectSystemDnd: Boolean = true,
+    val ignoreSilentNotifications: Boolean = true,
     val quietHoursEnabled: Boolean = false,
     val quietHoursStartHour: Int = 22,
     val quietHoursStartMinute: Int = 0,
@@ -78,6 +95,17 @@ data class AppItem(
 data class HeartRateSample(
     val timestampMs: Long,
     val bpm: Int
+)
+
+data class SpO2Sample(
+    val timestampMs: Long,
+    val percent: Int
+)
+
+data class BloodPressureSample(
+    val timestampMs: Long,
+    val systolic: Int,
+    val diastolic: Int
 )
 
 data class HourlyActivityPoint(

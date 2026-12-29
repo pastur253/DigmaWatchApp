@@ -1,11 +1,13 @@
 package com.digma.watchapp.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.Person
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -64,6 +66,10 @@ class NotificationCollectorService : NotificationListenerService() {
         val packageName = sbn.packageName ?: return
         val notification = sbn.notification ?: return
         val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val isScreenInteractive = isDeviceScreenInteractive()
+        val isSystemDndActive = isSystemDoNotDisturbActive()
+        val isSilentNotification = isNotificationSilent(sbn)
+        val isMissedCall = notification.category == NotificationRelayPolicy.CATEGORY_MISSED_CALL
 
         val decision = NotificationRelayPolicy.evaluateDecision(
             packageName = packageName,
@@ -71,7 +77,11 @@ class NotificationCollectorService : NotificationListenerService() {
             category = notification.category,
             isOngoing = sbn.isOngoing,
             isGroupSummary = isGroupSummary,
-            settings = settings
+            settings = settings,
+            isScreenInteractive = isScreenInteractive,
+            isSystemDndActive = isSystemDndActive,
+            isSilentNotification = isSilentNotification,
+            isMissedCall = isMissedCall
         )
 
         val forward = when (decision) {
@@ -110,9 +120,45 @@ class NotificationCollectorService : NotificationListenerService() {
             return
         }
 
-        Log.d(TAG, "Relaying notification to watch: [$packageName] ${content.title}: ${content.text}")
-        app.bleManager.logDiagnostic("Пересылка [$packageName] -> ${forward.type}: ${content.title}")
+        Log.d(
+            TAG,
+            "Relaying notification to watch: [$packageName] type=${forward.type} (title=${content.title.length}, text=${content.text.length})"
+        )
+        app.bleManager.logDiagnostic(
+            "Пересылка [$packageName] -> ${forward.type} (title=${content.title.length}, text=${content.text.length})"
+        )
         app.bleManager.sendNotification(forward.type, content.title, content.text)
+    }
+
+    private fun isDeviceScreenInteractive(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isInteractive == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isSystemDoNotDisturbActive(): Boolean {
+        return try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val filter = nm?.currentInterruptionFilter ?: return false
+            filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isNotificationSilent(sbn: StatusBarNotification): Boolean {
+        return try {
+            val rankingMap = currentRanking ?: return false
+            val ranking = Ranking()
+            if (!rankingMap.getRanking(sbn.key, ranking)) return false
+            ranking.importance <= NotificationManager.IMPORTANCE_LOW || ranking.isAmbient
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @Suppress("DEPRECATION")

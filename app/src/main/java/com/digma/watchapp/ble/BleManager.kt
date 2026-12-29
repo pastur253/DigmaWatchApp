@@ -25,12 +25,15 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.digma.watchapp.data.HealthHistoryStore
 import com.digma.watchapp.model.ActivityPeriodSummary
+import com.digma.watchapp.model.BloodPressureSample
 import com.digma.watchapp.model.DailyActivityPoint
 import com.digma.watchapp.model.HealthMetrics
 import com.digma.watchapp.model.HeartRateSample
 import com.digma.watchapp.model.HourlyActivityPoint
+import com.digma.watchapp.model.SpO2Sample
 import com.digma.watchapp.model.SummaryPeriod
 import com.digma.watchapp.model.WatchDevice
+import com.digma.watchapp.model.WatchSettings
 import com.digma.watchapp.protocol.DigmaProtocolCodec
 import com.digma.watchapp.protocol.SxrKeepFitCodec
 import kotlinx.coroutines.CompletableDeferred
@@ -65,7 +68,10 @@ enum class WatchProtocolMode(val label: String) {
     AB_LEGACY("0xAB")
 }
 
-class BleManager(private val context: Context) {
+class BleManager(
+    private val context: Context,
+    private val settingsProvider: () -> WatchSettings = { WatchSettings() }
+) {
 
     companion object {
         private const val TAG = "BleManager"
@@ -138,6 +144,7 @@ class BleManager(private val context: Context) {
     private var setupJob: Job? = null
     private var keepaliveJob: Job? = null
     private var hrFallbackJob: Job? = null
+    private var ppgTimeoutJob: Job? = null
     private var reconnectJob: Job? = null
     private var connectTimeoutJob: Job? = null
     @Volatile
@@ -172,7 +179,7 @@ class BleManager(private val context: Context) {
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
-    private val _healthMetrics = MutableStateFlow(HealthMetrics())
+    private val _healthMetrics = MutableStateFlow(HealthMetrics(stepGoal = settingsProvider().stepGoal))
     val healthMetrics: StateFlow<HealthMetrics> = _healthMetrics.asStateFlow()
 
     private val _incomingEvents = MutableSharedFlow<DigmaProtocolCodec.IncomingPacket>(extraBufferCapacity = 64)
@@ -234,9 +241,13 @@ class BleManager(private val context: Context) {
 
     private val historyStore = HealthHistoryStore(context)
     val heartRateHistory: StateFlow<List<HeartRateSample>> = historyStore.heartRateHistory
+    val spO2History: StateFlow<List<SpO2Sample>> = historyStore.spO2History
+    val bloodPressureHistory: StateFlow<List<BloodPressureSample>> = historyStore.bloodPressureHistory
     val hourlyActivity: StateFlow<List<HourlyActivityPoint>> = historyStore.hourlyActivity
     val dailyActivity: StateFlow<List<DailyActivityPoint>> = historyStore.dailyActivity
     val allDailyActivity: StateFlow<List<DailyActivityPoint>> = historyStore.allDailyActivity
+
+    fun hasSavedDeviceForAutoStart(): Boolean = _savedDevice.value != null && !manualDisconnect
 
     fun getActivitySummary(period: SummaryPeriod, stepGoal: Int): ActivityPeriodSummary {
         return historyStore.getActivitySummary(period, stepGoal)
@@ -583,13 +594,26 @@ class BleManager(private val context: Context) {
             activeGatt?.let { readStandardBatteryIfAvailable(it) }
             if (gen != connectionGeneration) return
             if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
-                logDiagnostic("SXR: Инициализация канала (AppId, DeviceInfo, Время, Профиль, АКБ, Активность, Пульс)...")
+                val s = settingsProvider()
+                _healthMetrics.update { it.copy(stepGoal = s.stepGoal) }
+                logDiagnostic("SXR: Инициализация канала (AppId, DeviceInfo, Время, Профиль, Цель, Авто-HR, АКБ, Активность, Пульс)...")
                 sendPacketsSuspend(
                     listOf(
                         SxrKeepFitCodec.buildAppIdPacket(),
                         SxrKeepFitCodec.buildDeviceInfoQueryPacket(),
                         SxrKeepFitCodec.buildTimeSyncPacket(),
-                        SxrKeepFitCodec.buildUserInfoPacket(),
+                        SxrKeepFitCodec.buildUserInfoPacket(
+                            ageYears = s.userAgeYears,
+                            isMale = s.userIsMale,
+                            heightCm = s.userHeightCm,
+                            weightKg = s.userWeightKg,
+                            isMetric = s.useMetricUnits
+                        ),
+                        SxrKeepFitCodec.buildStepGoalPacket(s.stepGoal),
+                        SxrKeepFitCodec.buildAutoHeartRatePacket(
+                            enabled = s.autoHeartRateEnabled,
+                            intervalMinutes = s.autoHeartRateIntervalMinutes
+                        ),
                         SxrKeepFitCodec.buildBatteryQueryPacket(),
                         SxrKeepFitCodec.buildActivityQueryPacket(),
                         SxrKeepFitCodec.buildActivityHistoryQueryPacket(0L),
@@ -927,6 +951,9 @@ class BleManager(private val context: Context) {
         keepaliveJob = null
         hrFallbackJob?.cancel()
         hrFallbackJob = null
+        ppgTimeoutJob?.cancel()
+        ppgTimeoutJob = null
+        _healthMetrics.update { it.copy(isMeasuringHeartRate = false, isMeasuringCombinedPpg = false) }
         receivedHrSampleInCurrentSession = false
         confirmedThreeByteSportLayout = null
         lastStepCounterRefreshMs = 0L
@@ -1334,12 +1361,7 @@ class BleManager(private val context: Context) {
                     return
                 }
                 is SxrKeepFitCodec.SxrEvent.SensorSnapshot -> {
-                    logDiagnostic(
-                        "RX SXR Датчики: HR=${sxr.heartRateBpm}, BP=${sxr.systolic}/${sxr.diastolic}, SpO2=${sxr.spO2Percent}%, fatigue=${sxr.fatigue}, stress=${sxr.stress}"
-                    )
-                    updateFromStandardPacket(
-                        DigmaProtocolCodec.IncomingPacket.HeartRate(sxr.heartRateBpm, sxr.spO2Percent)
-                    )
+                    handleSensorSnapshot(sxr)
                     return
                 }
                 is SxrKeepFitCodec.SxrEvent.StepCounter -> {
@@ -1387,11 +1409,16 @@ class BleManager(private val context: Context) {
                 }
                 is SxrKeepFitCodec.SxrEvent.CommandAck -> {
                     logDiagnostic(String.format(Locale.US, "RX SXR ACK: 0x%02X", sxr.opcode))
+                    val stopPpg = sxr.opcode == SxrKeepFitCodec.CMD_SPO2_COMPLETE
+                    if (stopPpg) {
+                        ppgTimeoutJob?.cancel()
+                        ppgTimeoutJob = null
+                    }
                     _healthMetrics.update { current ->
-                        val stopMeasuring = sxr.opcode == SxrKeepFitCodec.CMD_SPO2_COMPLETE ||
-                            sxr.opcode == SxrKeepFitCodec.CMD_HEART_RATE_STOP
+                        val stopMeasuringHr = stopPpg || sxr.opcode == SxrKeepFitCodec.CMD_HEART_RATE_STOP
                         current.copy(
-                            isMeasuringHeartRate = if (stopMeasuring) false else current.isMeasuringHeartRate,
+                            isMeasuringHeartRate = if (stopMeasuringHr) false else current.isMeasuringHeartRate,
+                            isMeasuringCombinedPpg = if (stopPpg) false else current.isMeasuringCombinedPpg,
                             lastSyncTimestamp = System.currentTimeMillis()
                         )
                     }
@@ -1426,9 +1453,7 @@ class BleManager(private val context: Context) {
 
         when (val sxrFallback = SxrKeepFitCodec.parseIncomingPacket(data, confirmedThreeByteSportLayout)) {
             is SxrKeepFitCodec.SxrEvent.Standard -> updateFromStandardPacket(sxrFallback.packet)
-            is SxrKeepFitCodec.SxrEvent.SensorSnapshot -> updateFromStandardPacket(
-                DigmaProtocolCodec.IncomingPacket.HeartRate(sxrFallback.heartRateBpm, sxrFallback.spO2Percent)
-            )
+            is SxrKeepFitCodec.SxrEvent.SensorSnapshot -> handleSensorSnapshot(sxrFallback)
             is SxrKeepFitCodec.SxrEvent.StepCounter -> handleSxrStepCounter(sxrFallback.cumulativeSteps)
             is SxrKeepFitCodec.SxrEvent.ActivityBuckets -> {
                 logDiagnostic("RX SXR Бакеты активности (0x10): +${sxrFallback.stepSamples.sum()} шагов")
@@ -1463,6 +1488,42 @@ class BleManager(private val context: Context) {
         }
     }
 
+    private fun handleSensorSnapshot(snapshot: SxrKeepFitCodec.SxrEvent.SensorSnapshot) {
+        logDiagnostic(
+            "RX SXR Датчики: HR=${snapshot.heartRateBpm}, BP=${snapshot.systolic}/${snapshot.diastolic}, SpO2=${snapshot.spO2Percent}%, fatigue=${snapshot.fatigue}, stress=${snapshot.stress}"
+        )
+        val now = System.currentTimeMillis()
+        if (snapshot.heartRateBpm in 25..250) {
+            receivedHrSampleInCurrentSession = true
+            hrFallbackJob?.cancel()
+            historyStore.recordHeartRate(snapshot.heartRateBpm, now)
+        }
+        if (HealthHistoryStore.isValidSpO2(snapshot.spO2Percent)) {
+            historyStore.recordSpO2(snapshot.spO2Percent, now)
+        }
+        if (HealthHistoryStore.isValidBloodPressure(snapshot.systolic, snapshot.diastolic)) {
+            historyStore.recordBloodPressure(snapshot.systolic, snapshot.diastolic, now)
+        }
+        _healthMetrics.update { current ->
+            current.copy(
+                heartRateBpm = if (snapshot.heartRateBpm in 25..250) snapshot.heartRateBpm else current.heartRateBpm,
+                spO2Percent = if (HealthHistoryStore.isValidSpO2(snapshot.spO2Percent)) snapshot.spO2Percent else current.spO2Percent,
+                systolicMmHg = if (HealthHistoryStore.isValidBloodPressure(snapshot.systolic, snapshot.diastolic)) snapshot.systolic else current.systolicMmHg,
+                diastolicMmHg = if (HealthHistoryStore.isValidBloodPressure(snapshot.systolic, snapshot.diastolic)) snapshot.diastolic else current.diastolicMmHg,
+                stressLevel = if (snapshot.stress in 1..100) snapshot.stress else current.stressLevel,
+                fatigueLevel = if (snapshot.fatigue in 1..100) snapshot.fatigue else current.fatigueLevel,
+                lastSyncTimestamp = now
+            )
+        }
+        if (snapshot.heartRateBpm > 0 || snapshot.spO2Percent > 0) {
+            scope.launch {
+                _incomingEvents.emit(
+                    DigmaProtocolCodec.IncomingPacket.HeartRate(snapshot.heartRateBpm, snapshot.spO2Percent)
+                )
+            }
+        }
+    }
+
     private fun updateFromStandardPacket(
         event: DigmaProtocolCodec.IncomingPacket,
         recordToHistory: Boolean = true
@@ -1476,10 +1537,14 @@ class BleManager(private val context: Context) {
             when (event) {
                 is DigmaProtocolCodec.IncomingPacket.Activity ->
                     historyStore.recordCurrentActivity(event.steps, event.calories, event.distanceMeters, now)
-                is DigmaProtocolCodec.IncomingPacket.HeartRate ->
+                is DigmaProtocolCodec.IncomingPacket.HeartRate -> {
                     if (event.heartRateBpm in 25..250) {
                         historyStore.recordHeartRate(event.heartRateBpm, now)
                     }
+                    if (HealthHistoryStore.isValidSpO2(event.spO2Percent)) {
+                        historyStore.recordSpO2(event.spO2Percent, now)
+                    }
+                }
                 else -> Unit
             }
         }
@@ -1704,11 +1769,89 @@ class BleManager(private val context: Context) {
         return true
     }
 
+    fun onSettingsUpdated(previous: WatchSettings, updated: WatchSettings) {
+        if (previous.stepGoal != updated.stepGoal) {
+            _healthMetrics.update { it.copy(stepGoal = updated.stepGoal) }
+        }
+        if (activeGatt == null || writeCharacteristic == null) return
+        if (effectiveProtocol() != WatchProtocolMode.SXR_KEEPFIT) return
+
+        val profileOrGoalChanged = previous.userAgeYears != updated.userAgeYears ||
+            previous.userIsMale != updated.userIsMale ||
+            previous.userHeightCm != updated.userHeightCm ||
+            previous.userWeightKg != updated.userWeightKg ||
+            previous.useMetricUnits != updated.useMetricUnits ||
+            previous.stepGoal != updated.stepGoal
+        if (profileOrGoalChanged) {
+            syncUserProfileAndGoal()
+        }
+
+        val autoHrChanged = previous.autoHeartRateEnabled != updated.autoHeartRateEnabled ||
+            previous.autoHeartRateIntervalMinutes != updated.autoHeartRateIntervalMinutes
+        if (autoHrChanged) {
+            syncAutoHeartRate()
+        }
+    }
+
+    fun syncUserProfileAndGoal(): Boolean {
+        val s = settingsProvider()
+        _healthMetrics.update { it.copy(stepGoal = s.stepGoal) }
+        if (!canTransmit()) return false
+        if (effectiveProtocol() != WatchProtocolMode.SXR_KEEPFIT) return false
+        logDiagnostic("Команда: Отправка профиля (${s.userAgeYears}л, ${s.userHeightCm}см, ${s.userWeightKg}кг) и цели (${s.stepGoal} шагов)...")
+        val gen = connectionGeneration
+        enqueueCommand(gen) {
+            sendPacketsSuspend(
+                listOf(
+                    SxrKeepFitCodec.buildUserInfoPacket(
+                        ageYears = s.userAgeYears,
+                        isMale = s.userIsMale,
+                        heightCm = s.userHeightCm,
+                        weightKg = s.userWeightKg,
+                        isMetric = s.useMetricUnits
+                    ),
+                    SxrKeepFitCodec.buildStepGoalPacket(s.stepGoal)
+                ),
+                delayBetweenMs = 60L
+            )
+        }
+        return true
+    }
+
+    fun syncAutoHeartRate(): Boolean {
+        if (!canTransmit()) return false
+        if (effectiveProtocol() != WatchProtocolMode.SXR_KEEPFIT) return false
+        val s = settingsProvider()
+        logDiagnostic("Команда: Автозамер пульса (enabled=${s.autoHeartRateEnabled}, interval=${s.autoHeartRateIntervalMinutes} мин)...")
+        val gen = connectionGeneration
+        enqueueCommand(gen) {
+            sendPacketsSuspend(
+                listOf(
+                    SxrKeepFitCodec.buildAutoHeartRatePacket(
+                        enabled = s.autoHeartRateEnabled,
+                        intervalMinutes = s.autoHeartRateIntervalMinutes
+                    )
+                ),
+                delayBetweenMs = 0L
+            )
+        }
+        return true
+    }
+
     fun toggleHeartRateMeasurement(start: Boolean): Boolean {
         if (!canTransmit()) return false
         hrFallbackJob?.cancel()
+        if (start) {
+            ppgTimeoutJob?.cancel()
+            ppgTimeoutJob = null
+        }
         receivedHrSampleInCurrentSession = false
-        _healthMetrics.update { it.copy(isMeasuringHeartRate = start) }
+        _healthMetrics.update {
+            it.copy(
+                isMeasuringHeartRate = start,
+                isMeasuringCombinedPpg = if (start) false else it.isMeasuringCombinedPpg
+            )
+        }
         logDiagnostic("Команда: Замер пульса ($start)...")
         val gen = connectionGeneration
         if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
@@ -1839,9 +1982,66 @@ class BleManager(private val context: Context) {
         return true
     }
 
+    fun toggleCombinedPpgMeasurement(start: Boolean): Boolean {
+        if (!canTransmit()) return false
+        ppgTimeoutJob?.cancel()
+        ppgTimeoutJob = null
+        if (start) {
+            hrFallbackJob?.cancel()
+            hrFallbackJob = null
+        }
+        _healthMetrics.update {
+            it.copy(
+                isMeasuringCombinedPpg = start,
+                isMeasuringHeartRate = if (start) false else it.isMeasuringHeartRate
+            )
+        }
+        logDiagnostic("Команда: Замер SpO2 / АД ($start)...")
+        val gen = connectionGeneration
+        if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
+            if (start) {
+                enqueueCommand(gen) {
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 2)),
+                        delayBetweenMs = 0L
+                    )
+                }
+                ppgTimeoutJob = scope.launch {
+                    delay(45_000L)
+                    if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
+                    if (_healthMetrics.value.isMeasuringCombinedPpg) {
+                        logDiagnostic("SXR PPG: таймаут ожидания замера SpO2/АД")
+                        _healthMetrics.update { it.copy(isMeasuringCombinedPpg = false) }
+                        enqueueCommand(gen) {
+                            sendPacketsSuspend(
+                                listOf(SxrKeepFitCodec.buildCombinedMeasurementStopPacket()),
+                                delayBetweenMs = 0L
+                            )
+                        }
+                    }
+                }
+            } else {
+                enqueueCommand(gen) {
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildCombinedMeasurementStopPacket()),
+                        delayBetweenMs = 0L
+                    )
+                }
+            }
+        } else {
+            enqueueCommand(gen) {
+                val pkt1 = DigmaProtocolCodec.buildHeartRateControlPacket(start)
+                val pkt2 = DigmaProtocolCodec.buildHeartRateControlPacketLefun(start)
+                val pktPadded = DigmaProtocolCodec.padToLength(pkt1, 20)
+                sendPacketsSuspend(listOf(pkt1, pkt2, pktPadded), delayBetweenMs = 80L)
+            }
+        }
+        return true
+    }
+
     fun sendNotification(type: DigmaProtocolCodec.NotificationType, title: String, text: String): Boolean {
         if (!canTransmit()) return false
-        logDiagnostic("Команда: Отправка push-уведомления ($type: $title)...")
+        logDiagnostic("Команда: Отправка push-уведомления ($type, title=${title.length} симв., text=${text.length} симв.)...")
         val gen = connectionGeneration
         val uid = notificationUidCounter.getAndUpdate { if (it >= 9999) 1 else it + 1 }
         enqueueCommand(gen) {

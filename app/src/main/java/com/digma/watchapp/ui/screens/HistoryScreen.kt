@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.sp
 import com.digma.watchapp.ble.BleConnectionState
 import com.digma.watchapp.data.HealthHistoryStore
 import com.digma.watchapp.model.ActivityPeriodSummary
+import com.digma.watchapp.model.BloodPressureSample
+import com.digma.watchapp.model.SpO2Sample
 import com.digma.watchapp.model.SummaryPeriod
 import com.digma.watchapp.ui.components.ActivityChartCard
 import com.digma.watchapp.ui.components.HeartRateChartCard
@@ -65,13 +67,21 @@ import com.digma.watchapp.ui.theme.HeartRateRed
 import com.digma.watchapp.ui.theme.PrimaryCyan
 import com.digma.watchapp.ui.theme.StepsOrange
 import com.digma.watchapp.ui.viewmodel.WatchViewModel
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val PPG_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM HH:mm")
 
 @Composable
 fun HistoryScreen(viewModel: WatchViewModel) {
     val metrics by viewModel.healthMetrics.collectAsState()
+    val settings by viewModel.settings.collectAsState()
     val connectionState by viewModel.connectionState.collectAsState()
     val heartRateHistory by viewModel.heartRateHistory.collectAsState()
+    val spO2History by viewModel.spO2History.collectAsState()
+    val bloodPressureHistory by viewModel.bloodPressureHistory.collectAsState()
     val hourlyActivity by viewModel.hourlyActivity.collectAsState()
     val dailyActivity by viewModel.dailyActivity.collectAsState()
     val allDailyActivity by viewModel.allDailyActivity.collectAsState()
@@ -87,7 +97,7 @@ fun HistoryScreen(viewModel: WatchViewModel) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
             title = { Text("Очистить историю?") },
-            text = { Text("Все сохранённые замеры пульса и статистика шагов за последние 60 дней будут безвозвратно удалены.") },
+            text = { Text("Все сохранённые замеры пульса, SpO₂, давления и статистика шагов за последние 60 дней будут безвозвратно удалены.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -144,7 +154,7 @@ fun HistoryScreen(viewModel: WatchViewModel) {
                         )
                     }
                 }
-                if (heartRateHistory.isNotEmpty() || allDailyActivity.isNotEmpty()) {
+                if (heartRateHistory.isNotEmpty() || spO2History.isNotEmpty() || bloodPressureHistory.isNotEmpty() || allDailyActivity.isNotEmpty()) {
                     IconButton(onClick = { showClearConfirmDialog = true }) {
                         Icon(
                             Icons.Default.DeleteOutline,
@@ -161,7 +171,8 @@ fun HistoryScreen(viewModel: WatchViewModel) {
             summary = activitySummary,
             selectedPeriod = selectedPeriod,
             onSelectPeriod = { selectedPeriod = it },
-            stepGoal = metrics.stepGoal
+            stepGoal = metrics.stepGoal,
+            useMetricUnits = settings.useMetricUnits
         )
 
         ActivityChartCard(
@@ -173,6 +184,13 @@ fun HistoryScreen(viewModel: WatchViewModel) {
         HeartRateChartCard(
             samples = heartRateHistory
         )
+
+        if (spO2History.isNotEmpty() || bloodPressureHistory.isNotEmpty()) {
+            PpgHistoryCard(
+                spO2Samples = spO2History,
+                bpSamples = bloodPressureHistory
+            )
+        }
 
         // Current Session Summary Card
         Card(
@@ -240,7 +258,8 @@ fun ActivitySummaryCard(
     summary: ActivityPeriodSummary,
     selectedPeriod: SummaryPeriod,
     onSelectPeriod: (SummaryPeriod) -> Unit,
-    stepGoal: Int
+    stepGoal: Int,
+    useMetricUnits: Boolean = true
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -286,8 +305,16 @@ fun ActivitySummaryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                val distKm = summary.totalDistanceMeters / 1000.0
-                val avgDistKm = summary.averageDistanceMetersPerDay / 1000.0
+                val distMain = if (useMetricUnits) {
+                    "%.1f км".format(Locale.US, summary.totalDistanceMeters / 1000.0)
+                } else {
+                    "%.1f mi".format(Locale.US, summary.totalDistanceMeters / 1609.344)
+                }
+                val distAvg = if (useMetricUnits) {
+                    "В ср: %.1f км/день".format(Locale.US, summary.averageDistanceMetersPerDay / 1000.0)
+                } else {
+                    "В ср: %.1f mi/день".format(Locale.US, summary.averageDistanceMetersPerDay / 1609.344)
+                }
                 val goalPercent = if (summary.totalDaysCount > 0) {
                     ((summary.goalReachedDaysCount.toFloat() / summary.totalDaysCount) * 100f).toInt()
                 } else 0
@@ -334,8 +361,8 @@ fun ActivitySummaryCard(
                         icon = Icons.AutoMirrored.Filled.DirectionsRun,
                         iconTint = PrimaryCyan,
                         label = "Дистанция",
-                        mainValue = "%.1f км".format(Locale.US, distKm),
-                        subValue = "В ср: %.1f км/день".format(Locale.US, avgDistKm)
+                        mainValue = distMain,
+                        subValue = distAvg
                     )
                     SummaryStatTile(
                         modifier = Modifier
@@ -466,6 +493,83 @@ fun SummaryStatTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+fun PpgHistoryCard(
+    spO2Samples: List<SpO2Sample>,
+    bpSamples: List<BloodPressureSample>
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "Кислород (SpO₂) и давление (АД)",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            if (spO2Samples.isNotEmpty()) {
+                val latest = spO2Samples.last().percent
+                val min = spO2Samples.minOf { it.percent }
+                val max = spO2Samples.maxOf { it.percent }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "SpO₂ (замеров: ${spO2Samples.size})", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        text = "$latest%  (мин $min / макс $max)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryCyan
+                    )
+                }
+            }
+
+            if (bpSamples.isNotEmpty()) {
+                val latestBp = bpSamples.last()
+                Text(
+                    text = "Последний замер АД: ${latestBp.systolic}/${latestBp.diastolic} мм рт. ст.",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StepsOrange
+                )
+                bpSamples.takeLast(5).reversed().forEach { sample ->
+                    val timeLabel = Instant.ofEpochMilli(sample.timestampMs)
+                        .atZone(ZoneId.systemDefault())
+                        .format(PPG_TIME_FORMATTER)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(text = timeLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "${sample.systolic}/${sample.diastolic} мм рт. ст.",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Справочные значения оптического датчика, не являются медицинским диагнозом.",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

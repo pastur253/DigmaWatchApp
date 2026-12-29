@@ -206,4 +206,134 @@ class NotificationRelayPolicyTest {
         org.junit.Assert.assertFalse(deduplicator.shouldForward("com.android.dialer", callType, "Мама", "Входящий вызов", nowMs = 18_000L))
         assertTrue(deduplicator.shouldForward("com.android.dialer", callType, "Мама", "Входящий вызов", nowMs = 21_000L))
     }
+
+    @Test
+    fun `skipNotificationsWhenScreenOn skips apps but still forwards incoming calls`() {
+        val settings = WatchSettings(skipNotificationsWhenScreenOn = true)
+        val appDecision = NotificationRelayPolicy.evaluateDecision(
+            packageName = "org.telegram.messenger",
+            ownPackageName = "com.digma.watchapp",
+            category = "msg",
+            isOngoing = false,
+            isGroupSummary = false,
+            settings = settings,
+            isScreenInteractive = true
+        )
+        assertTrue(appDecision is NotificationRelayPolicy.Decision.Skip)
+
+        val callDecision = NotificationRelayPolicy.evaluateDecision(
+            packageName = "com.android.dialer",
+            ownPackageName = "com.digma.watchapp",
+            category = NotificationRelayPolicy.CATEGORY_CALL,
+            isOngoing = true,
+            isGroupSummary = false,
+            settings = settings,
+            isScreenInteractive = true
+        )
+        assertEquals(
+            NotificationRelayPolicy.Decision.Forward(DigmaProtocolCodec.NotificationType.CALL),
+            callDecision
+        )
+    }
+
+    @Test
+    fun `respectSystemDnd blocks notifications when enabled and DND is active`() {
+        val respecting = WatchSettings(respectSystemDnd = true)
+        val blocked = NotificationRelayPolicy.evaluateDecision(
+            packageName = "org.telegram.messenger",
+            ownPackageName = "com.digma.watchapp",
+            category = "msg",
+            isOngoing = false,
+            isGroupSummary = false,
+            settings = respecting,
+            isSystemDndActive = true
+        )
+        assertTrue(blocked is NotificationRelayPolicy.Decision.Skip)
+
+        val ignoring = WatchSettings(respectSystemDnd = false)
+        val allowed = NotificationRelayPolicy.evaluateDecision(
+            packageName = "org.telegram.messenger",
+            ownPackageName = "com.digma.watchapp",
+            category = "msg",
+            isOngoing = false,
+            isGroupSummary = false,
+            settings = ignoring,
+            isSystemDndActive = true
+        )
+        assertEquals(
+            NotificationRelayPolicy.Decision.Forward(DigmaProtocolCodec.NotificationType.APP_MESSAGE),
+            allowed
+        )
+    }
+
+    @Test
+    fun `ignoreSilentNotifications skips silent app alerts but allows calls`() {
+        val settings = WatchSettings(ignoreSilentNotifications = true)
+        val silentApp = NotificationRelayPolicy.evaluateDecision(
+            packageName = "org.telegram.messenger",
+            ownPackageName = "com.digma.watchapp",
+            category = "msg",
+            isOngoing = false,
+            isGroupSummary = false,
+            settings = settings,
+            isSilentNotification = true
+        )
+        assertTrue(silentApp is NotificationRelayPolicy.Decision.Skip)
+
+        val silentCall = NotificationRelayPolicy.evaluateDecision(
+            packageName = "com.android.dialer",
+            ownPackageName = "com.digma.watchapp",
+            category = NotificationRelayPolicy.CATEGORY_CALL,
+            isOngoing = true,
+            isGroupSummary = false,
+            settings = settings,
+            isSilentNotification = true
+        )
+        assertEquals(
+            NotificationRelayPolicy.Decision.Forward(DigmaProtocolCodec.NotificationType.CALL),
+            silentCall
+        )
+    }
+
+    @Test
+    fun `missed call classification respects forwardCalls toggle`() {
+        assertEquals(
+            DigmaProtocolCodec.NotificationType.MISSED_CALL,
+            NotificationRelayPolicy.classifyNotificationType(
+                packageName = "com.android.dialer",
+                category = NotificationRelayPolicy.CATEGORY_MISSED_CALL
+            )
+        )
+        assertEquals(
+            DigmaProtocolCodec.NotificationType.MISSED_CALL,
+            NotificationRelayPolicy.classifyNotificationType(
+                packageName = "com.android.dialer",
+                category = "call",
+                isMissedCall = true
+            )
+        )
+
+        val forwarded = NotificationRelayPolicy.evaluateDecision(
+            packageName = "com.android.dialer",
+            ownPackageName = "com.digma.watchapp",
+            category = NotificationRelayPolicy.CATEGORY_MISSED_CALL,
+            isOngoing = false,
+            isGroupSummary = false,
+            settings = WatchSettings(forwardCalls = true)
+        )
+        assertEquals(
+            NotificationRelayPolicy.Decision.Forward(DigmaProtocolCodec.NotificationType.MISSED_CALL),
+            forwarded
+        )
+
+        val skipped = NotificationRelayPolicy.evaluateDecision(
+            packageName = "com.android.dialer",
+            ownPackageName = "com.digma.watchapp",
+            category = NotificationRelayPolicy.CATEGORY_MISSED_CALL,
+            isOngoing = false,
+            isGroupSummary = false,
+            settings = WatchSettings(forwardCalls = false)
+        )
+        assertTrue(skipped is NotificationRelayPolicy.Decision.Skip)
+    }
 }
