@@ -27,6 +27,7 @@ Standard Bluetooth SIG services (`0x180F` Battery Level `0x2A19`, `0x180D` Heart
 - `byte[0]` is the command **opcode**.
 - All multi-byte integers are **little-endian**.
 - No trailing XOR checksum is used in this protocol.
+- Some firmware revisions (e.g., Smartline D3 `FW 36000201V3704`) reject unsupported commands (such as `0x23`) by returning frames filled with `0xFF` payload bytes (`23 FF FF FF ...`). These are decoded as `CommandError`.
 
 ### 1.3. Command Map
 
@@ -52,6 +53,7 @@ Standard Bluetooth SIG services (`0x180F` Battery Level `0x2A19`, `0x180D` Heart
 | `0x27` | `CMD_HR_COMPLETE` | RX | Heart rate measurement complete (optional final BPM). |
 | `0x28` | `CMD_SPO2_COMPLETE` | RX | SpO2 measurement complete ACK. |
 | `0x3A` | `CMD_KEEPALIVE` | TX / ACK | Sent every 15 seconds while connected. |
+| `0x3E` | `CMD_SPO2_MODE` | Both | Alternative SpO2 start/stop (`byte[1]` = `1` start / `0` stop). RX may carry SpO2 percent (`80..100`) or `0xFF` rejection payload. |
 | `0x3F` | `CMD_SPO2_RESULT` | RX | `byte[1]` = SpO2 percent (`80..100`). |
 | `0x48` | `CMD_APP_ID` | TX | ASCII app identifier (up to 18 bytes in `bytes[1..18]`, e.g. `com.digma.watchapp`). Required by some firmwares before replying to queries. |
 | `0x4B` | `CMD_BIND_INFO` | Both | Bind handshake: `action` in `byte[1]` (`0` = INIT, `1` = APP_START, `2` = ACK, `4` = SUCCESS). |

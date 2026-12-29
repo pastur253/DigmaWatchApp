@@ -69,6 +69,7 @@ fun ScanScreen(viewModel: WatchViewModel) {
     val connectionState by viewModel.connectionState.collectAsState()
     val savedDevice by viewModel.savedDevice.collectAsState()
     val isAutoReconnecting by viewModel.isAutoReconnecting.collectAsState()
+    var isDiagnosticsExpanded by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -228,71 +229,80 @@ fun ScanScreen(viewModel: WatchViewModel) {
             Spacer(modifier = Modifier.height(12.dp))
         }
 
-        // --- Device List (Flexible Area) ---
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
-            if (devices.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isScanning) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = PrimaryCyan)
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Поиск часов в радиусе Bluetooth...",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Default.Bluetooth,
-                                contentDescription = null,
-                                tint = StatusDisconnected,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Нажмите «Поиск», чтобы найти часы",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+        // --- Device List (Flexible Area; hidden when Diagnostics console is expanded so logs have full height) ---
+        if (!isDiagnosticsExpanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                if (devices.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isScanning) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = PrimaryCyan)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Поиск часов в радиусе Bluetooth...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Default.Bluetooth,
+                                    contentDescription = null,
+                                    tint = StatusDisconnected,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Нажмите «Поиск», чтобы найти часы",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(devices, key = { it.address }) { device ->
-                        DeviceItemCard(
-                            device = device,
-                            isConnecting = connectionState is BleConnectionState.Connecting &&
-                                    (connectionState as BleConnectionState.Connecting).deviceAddress == device.address,
-                            isConnected = connectionState is BleConnectionState.Connected &&
-                                    (connectionState as BleConnectionState.Connected).deviceAddress == device.address,
-                            onConnectClick = { viewModel.connect(device) }
-                        )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(devices, key = { it.address }) { device ->
+                            DeviceItemCard(
+                                device = device,
+                                isConnecting = connectionState is BleConnectionState.Connecting &&
+                                        (connectionState as BleConnectionState.Connecting).deviceAddress == device.address,
+                                isConnected = connectionState is BleConnectionState.Connected &&
+                                        (connectionState as BleConnectionState.Connected).deviceAddress == device.address,
+                                onConnectClick = { viewModel.connect(device) }
+                            )
+                        }
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
         // --- BLE Diagnostic Console ---
-        DiagnosticSection(viewModel = viewModel)
+        DiagnosticSection(
+            viewModel = viewModel,
+            isExpanded = isDiagnosticsExpanded,
+            onExpandedChange = { isDiagnosticsExpanded = it },
+            modifier = if (isDiagnosticsExpanded) Modifier.weight(1f) else Modifier
+        )
     }
 }
 
 @Composable
 fun DiagnosticSection(
     viewModel: WatchViewModel,
+    isExpanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val logs by viewModel.diagnosticLogs.collectAsState()
@@ -303,7 +313,6 @@ fun DiagnosticSection(
     val detectedProtocol by viewModel.detectedProtocol.collectAsState()
     val deviceFirmware by viewModel.deviceFirmware.collectAsState()
     val clipboardManager = LocalClipboardManager.current
-    var isExpanded by remember { mutableStateOf(false) }
     var showGattTab by remember { mutableStateOf(false) }
 
     val activeProtocol = if (protocolMode == WatchProtocolMode.AUTO) detectedProtocol else protocolMode
@@ -318,7 +327,7 @@ fun DiagnosticSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { isExpanded = !isExpanded },
+                    .clickable { onExpandedChange(!isExpanded) },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -579,7 +588,7 @@ fun DiagnosticSection(
                         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                     ) {
-                        Text("HR 0x14", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSecondary)
+                        Text("HR 0x14", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
                     }
 
                     Button(
@@ -588,7 +597,16 @@ fun DiagnosticSection(
                         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                     ) {
-                        Text("PPG 0x23", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSecondary)
+                        Text("0x23", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                    }
+
+                    Button(
+                        onClick = { viewModel.testSpO2ModeSxr() },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("0x3E", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
                     }
 
                     Button(
@@ -597,7 +615,7 @@ fun DiagnosticSection(
                         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                     ) {
-                        Text("HR 0x16", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSecondary)
+                        Text("HR 0x16", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
                     }
 
                     OutlinedButton(
@@ -605,7 +623,7 @@ fun DiagnosticSection(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
                     ) {
-                        Text("HR Стоп", fontSize = 10.sp, color = MaterialTheme.colorScheme.error)
+                        Text("Стоп", fontSize = 9.sp, color = MaterialTheme.colorScheme.error, maxLines = 1)
                     }
                 }
 
@@ -647,7 +665,7 @@ fun DiagnosticSection(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(190.dp)
+                        .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF0F141C))
                         .padding(8.dp)

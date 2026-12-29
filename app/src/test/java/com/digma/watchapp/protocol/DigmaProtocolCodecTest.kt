@@ -194,4 +194,10 @@ class DigmaProtocolCodecTest {
         assertTrue(!decodedTitle.contains('\uFFFD'))
         assertTrue(!decodedBody.contains('\uFFFD'))
     }
+
+    @Test
+    fun testAckPacketsHaveReadableToString() {
+        assertEquals("TimeSyncAck", DigmaProtocolCodec.IncomingPacket.TimeSyncAck.toString())
+        assertEquals("FindWatchAck", DigmaProtocolCodec.IncomingPacket.FindWatchAck.toString())
+    }
 }

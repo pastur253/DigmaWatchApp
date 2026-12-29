@@ -270,30 +270,35 @@ fun ActivitySummaryCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            Text(
+                text = "Сводка активности",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Сводка активности",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SummaryPeriod.entries.forEach { period ->
-                        val isSelected = period == selectedPeriod
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onSelectPeriod(period) },
-                            label = { Text(period.title, fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = PrimaryCyan.copy(alpha = 0.2f),
-                                selectedLabelColor = PrimaryCyan
+                SummaryPeriod.entries.forEach { period ->
+                    val isSelected = period == selectedPeriod
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelectPeriod(period) },
+                        label = {
+                            Text(
+                                text = period.title,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        )
-                    }
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = PrimaryCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = PrimaryCyan
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 

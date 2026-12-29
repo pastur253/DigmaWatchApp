@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import com.digma.watchapp.DigmaApp
 import com.digma.watchapp.R
 import com.digma.watchapp.ble.BleConnectionState
+import com.digma.watchapp.model.WatchDevice
 import com.digma.watchapp.protocol.DigmaProtocolCodec
 import com.digma.watchapp.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -63,7 +64,13 @@ class WatchSyncService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = buildForegroundNotification("Подключение к часам...")
+        val bleManager = DigmaApp.instance.bleManager
+        val initialText = resolveStatusText(
+            state = bleManager.connectionState.value,
+            reconnecting = bleManager.isAutoReconnecting.value,
+            saved = bleManager.savedDevice.value
+        )
+        val notification = buildForegroundNotification(initialText)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -91,13 +98,37 @@ class WatchSyncService : Service() {
         return START_STICKY
     }
 
+    private fun resolveStatusText(
+        state: BleConnectionState,
+        reconnecting: Boolean,
+        saved: WatchDevice?
+    ): String = when (state) {
+        is BleConnectionState.Connected -> "Подключено: ${state.deviceName}"
+        is BleConnectionState.Connecting -> "Подключение: ${state.deviceName}"
+        is BleConnectionState.Syncing -> "Синхронизация данных..."
+        is BleConnectionState.Disconnected,
+        is BleConnectionState.Error -> when {
+            reconnecting && saved != null -> "Переподключение к ${saved.name}..."
+            saved != null -> "Ожидание часов: ${saved.name}"
+            else -> "Часы не выбраны"
+        }
+        BleConnectionState.Scanning -> "Поиск часов..."
+    }
+
     private fun observeConnectionAndSync() {
+        val bleManager = DigmaApp.instance.bleManager
         if (syncJob?.isActive == true) {
-            DigmaApp.instance.bleManager.connectSavedDeviceIfNeeded()
+            updateNotification(
+                resolveStatusText(
+                    state = bleManager.connectionState.value,
+                    reconnecting = bleManager.isAutoReconnecting.value,
+                    saved = bleManager.savedDevice.value
+                )
+            )
+            bleManager.connectSavedDeviceIfNeeded()
             return
         }
         syncJob = serviceScope.launch {
-            val bleManager = DigmaApp.instance.bleManager
             bleManager.connectSavedDeviceIfNeeded()
 
             launch {
@@ -106,18 +137,7 @@ class WatchSyncService : Service() {
                     bleManager.isAutoReconnecting,
                     bleManager.savedDevice
                 ) { state, reconnecting, saved ->
-                    when (state) {
-                        is BleConnectionState.Connected -> "Подключено: ${state.deviceName}"
-                        is BleConnectionState.Connecting -> "Подключение: ${state.deviceName}"
-                        is BleConnectionState.Syncing -> "Синхронизация данных..."
-                        is BleConnectionState.Disconnected,
-                        is BleConnectionState.Error -> when {
-                            reconnecting && saved != null -> "Переподключение к ${saved.name}..."
-                            saved != null -> "Ожидание часов: ${saved.name}"
-                            else -> "Часы не выбраны"
-                        }
-                        BleConnectionState.Scanning -> "Поиск часов..."
-                    }
+                    resolveStatusText(state, reconnecting, saved)
                 }.collect { text ->
                     updateNotification(text)
                 }

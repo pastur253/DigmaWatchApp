@@ -638,6 +638,47 @@ class SxrKeepFitCodecTest {
         )
     }
 
+    @Test
+    fun `buildSpO2ModePacket and FF rejection frames decode correctly`() {
+        val start3e = SxrKeepFitCodec.buildSpO2ModePacket(start = true)
+        assertEquals(20, start3e.size)
+        assertEquals(0x3E.toByte(), start3e[0])
+        assertEquals(0x01.toByte(), start3e[1])
+
+        val stop3e = SxrKeepFitCodec.buildSpO2ModePacket(start = false)
+        assertEquals(0x3E.toByte(), stop3e[0])
+        assertEquals(0x00.toByte(), stop3e[1])
+
+        // Exact rejection vector observed live on Smartline D3 FW 36000201V3704
+        val rejected23 = ByteArray(20) { 0xFF.toByte() }.apply { this[0] = 0x23 }
+        assertEquals(SxrKeepFitCodec.SxrEvent.CommandError(0x23), SxrKeepFitCodec.parseIncomingPacket(rejected23))
+
+        val rejected14 = ByteArray(20) { 0xFF.toByte() }.apply { this[0] = 0x14 }
+        assertEquals(SxrKeepFitCodec.SxrEvent.CommandError(0x14), SxrKeepFitCodec.parseIncomingPacket(rejected14))
+
+        val rejected3e = ByteArray(20) { 0xFF.toByte() }.apply { this[0] = 0x3E }
+        assertEquals(SxrKeepFitCodec.SxrEvent.CommandError(0x3E), SxrKeepFitCodec.parseIncomingPacket(rejected3e))
+
+        // Valid 0x3E SpO2 reading and normal ACK
+        val valid3e = ByteArray(20).apply {
+            this[0] = 0x3E
+            this[1] = 98
+        }
+        assertEquals(
+            SxrKeepFitCodec.SxrEvent.Standard(DigmaProtocolCodec.IncomingPacket.HeartRate(0, 98)),
+            SxrKeepFitCodec.parseIncomingPacket(valid3e)
+        )
+
+        val ack3e = ByteArray(20).apply {
+            this[0] = 0x3E
+            this[1] = 0x01
+        }
+        assertEquals(
+            SxrKeepFitCodec.SxrEvent.CommandAck(0x3E),
+            SxrKeepFitCodec.parseIncomingPacket(ack3e)
+        )
+    }
+
     private fun decodeNullTerminatedUtf8(frame: ByteArray, offset: Int): String {
         var end = frame.size
         for (i in offset until frame.size) {

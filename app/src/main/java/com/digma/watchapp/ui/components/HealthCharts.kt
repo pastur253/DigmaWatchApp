@@ -97,7 +97,7 @@ fun ActivityChartCard(
                         FilterChip(
                             selected = range == option,
                             onClick = { range = option },
-                            label = { Text(option.title, fontSize = 11.sp) },
+                            label = { Text(option.title, fontSize = 11.sp, maxLines = 1) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = StepsOrange.copy(alpha = 0.2f),
                                 selectedLabelColor = StepsOrange
@@ -335,7 +335,7 @@ fun HeartRateChartCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             if (recentSamples.isEmpty()) {
-                EmptyChartPlaceholder("Замеров пульса пока нет. Запустите «Замер» на главной или обновите данные с часов.")
+                EmptyChartPlaceholder("Замеров пульса пока нет. Запустите «Пульс» на главной или обновите данные с часов.")
             } else {
                 val minBpm = recentSamples.minOf { it.bpm }
                 val maxBpm = recentSamples.maxOf { it.bpm }

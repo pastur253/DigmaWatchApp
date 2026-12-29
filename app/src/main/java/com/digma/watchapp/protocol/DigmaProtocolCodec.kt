@@ -37,8 +37,12 @@ object DigmaProtocolCodec {
         data class Activity(val steps: Int, val calories: Int, val distanceMeters: Int) : IncomingPacket()
         data class HeartRate(val heartRateBpm: Int, val spO2Percent: Int) : IncomingPacket()
         data class WatchEvent(val action: WatchAction) : IncomingPacket()
-        object TimeSyncAck : IncomingPacket()
-        object FindWatchAck : IncomingPacket()
+        object TimeSyncAck : IncomingPacket() {
+            override fun toString(): String = "TimeSyncAck"
+        }
+        object FindWatchAck : IncomingPacket() {
+            override fun toString(): String = "FindWatchAck"
+        }
         data class Unknown(val command: Byte, val payload: ByteArray) : IncomingPacket() {
             override fun equals(other: Any?): Boolean {
                 if (this === other) return true

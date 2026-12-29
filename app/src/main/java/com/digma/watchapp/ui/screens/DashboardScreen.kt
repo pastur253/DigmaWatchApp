@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Battery3Bar
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -77,6 +79,7 @@ fun DashboardScreen(
     val metrics by viewModel.healthMetrics.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val heartRateHistory by viewModel.heartRateHistory.collectAsState()
+    val measurementStatusMessage by viewModel.measurementStatusMessage.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val savedDevice by viewModel.savedDevice.collectAsState()
     val isAutoReconnecting by viewModel.isAutoReconnecting.collectAsState()
@@ -144,18 +147,28 @@ fun DashboardScreen(
                     }
 
                     if (isConnected && metrics.batteryPercent > 0) {
+                        val batteryIcon = when {
+                            metrics.batteryPercent <= 20 -> Icons.Default.BatteryAlert
+                            metrics.batteryPercent <= 40 -> Icons.Default.Battery3Bar
+                            else -> Icons.Default.BatteryFull
+                        }
+                        val batteryTint = when {
+                            metrics.batteryPercent <= 20 -> HeartRateRed
+                            metrics.batteryPercent <= 40 -> StatusConnecting
+                            else -> StatusConnected
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                Icons.Default.BatteryFull,
+                                batteryIcon,
                                 contentDescription = "Battery",
-                                tint = StatusConnected,
+                                tint = batteryTint,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "${metrics.batteryPercent}%",
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = if (metrics.batteryPercent <= 20) HeartRateRed else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -301,27 +314,28 @@ fun DashboardScreen(
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (settings.useMetricUnits) {
-                            val distanceKm = String.format(Locale.US, "%.2f", metrics.distanceMeters / 1000.0)
-                            Text(text = "$distanceKm км", fontWeight = FontWeight.Bold)
+                            val distText = if (metrics.distanceMeters < 1000) {
+                                "${metrics.distanceMeters} м"
+                            } else {
+                                String.format(Locale.US, "%.2f км", metrics.distanceMeters / 1000.0)
+                            }
+                            Text(text = distText, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (metrics.distanceMeters in 1..999) {
-                                    "Дистанция (${metrics.distanceMeters} м)"
-                                } else {
-                                    "Дистанция"
-                                },
+                                text = "Дистанция",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
                             val miles = metrics.distanceMeters / 1609.344
                             val feet = (metrics.distanceMeters * 3.28084).toInt()
-                            Text(text = String.format(Locale.US, "%.2f mi", miles), fontWeight = FontWeight.Bold)
+                            val distText = if (metrics.distanceMeters < 400) {
+                                "$feet ft"
+                            } else {
+                                String.format(Locale.US, "%.2f mi", miles)
+                            }
+                            Text(text = distText, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (metrics.distanceMeters in 1..400) {
-                                    "Дистанция ($feet ft)"
-                                } else {
-                                    "Дистанция"
-                                },
+                                text = "Дистанция",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -368,19 +382,23 @@ fun DashboardScreen(
                     }
                 }
 
-                if (metrics.isMeasuringHeartRate) {
+                val activeMeasuring = metrics.isMeasuringHeartRate || metrics.isMeasuringCombinedPpg
+                val statusBanner = measurementStatusMessage ?: when {
+                    metrics.isMeasuringHeartRate -> "Идёт замер пульса (держите часы плотно на запястье)..."
+                    metrics.isMeasuringCombinedPpg -> "Идёт замер SpO₂ и АД (держите руку неподвижно)..."
+                    else -> null
+                }
+                if (!statusBanner.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Идёт замер пульса (держите часы плотно на запястье)...",
+                        text = statusBanner,
                         fontSize = 12.sp,
-                        color = PrimaryCyan
-                    )
-                } else if (metrics.isMeasuringCombinedPpg) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Идёт замер SpO₂ и АД (держите руку неподвижно)...",
-                        fontSize = 12.sp,
-                        color = PrimaryCyan
+                        color = when {
+                            activeMeasuring -> PrimaryCyan
+                            statusBanner.contains("не поддерживает", ignoreCase = true) ||
+                                statusBanner.contains("не получ", ignoreCase = true) -> StatusConnecting
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
 

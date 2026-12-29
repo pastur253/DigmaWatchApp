@@ -254,6 +254,11 @@ object SxrKeepFitCodec {
 
     fun buildSpO2StopPacket(): ByteArray = buildCombinedMeasurementStopPacket()
 
+    /** Builds a `0x3E` SpO2 measurement control frame (alternative to `0x23` on firmwares that reject `0x23`). */
+    fun buildSpO2ModePacket(start: Boolean): ByteArray = frame(CMD_SPO2_MODE) { packet ->
+        packet[1] = if (start) 0x01 else 0x00
+    }
+
     fun buildKeepalivePacket(): ByteArray = frame(CMD_KEEPALIVE)
 
     /**
@@ -318,7 +323,8 @@ object SxrKeepFitCodec {
             CMD_SENSOR_MODE,
             0x25,
             CMD_SPO2_COMPLETE,
-            CMD_KEEPALIVE -> SxrEvent.CommandAck(opcode)
+            CMD_KEEPALIVE -> if (isRejectedPayload(data)) SxrEvent.CommandError(opcode) else SxrEvent.CommandAck(opcode)
+            CMD_SPO2_MODE -> parseSpo2Mode(data)
             CMD_HR_COMPLETE -> parseHeartRateComplete(data)
             CMD_CURRENT_SPORT -> parseCurrentSport(data, preferThreeByteSport)
             CMD_ACTIVITY_HISTORY -> parseActivityHistory(data)
@@ -338,7 +344,7 @@ object SxrKeepFitCodec {
             CMD_BIND_INFO -> parseBindNotify(data)
             CMD_STEP_COUNTER -> parseStepCounter(data)
             CMD_FIRMWARE_VERSION -> parseFirmwareVersion(data)
-            0x81, 0x82, 0x83, 0x84, 0x8B, 0x8C, 0x92, 0x94, 0x95, 0xA0, 0xA3, 0xA5 -> SxrEvent.CommandError(opcode)
+            0x81, 0x82, 0x83, 0x84, 0x8B, 0x8C, 0x92, 0x94, 0x95, 0x99, 0x9A, 0xA0, 0xA3, 0xA5, 0xBE -> SxrEvent.CommandError(opcode)
             else -> SxrEvent.Unknown(opcode, data)
         }
     }
@@ -452,6 +458,7 @@ object SxrKeepFitCodec {
 
     private fun parseLiveHeartRate(data: ByteArray): SxrEvent {
         if (data.size < 2) return SxrEvent.Unknown(CMD_HEART_RATE_START, data)
+        if (isRejectedPayload(data)) return SxrEvent.CommandError(CMD_HEART_RATE_START)
         if (data.size < 6) {
             val compactBpm = data[1].toInt() and 0xFF
             return when {
@@ -562,6 +569,30 @@ object SxrKeepFitCodec {
             fatigue = fatigue,
             stress = stress
         )
+    }
+
+    private fun parseSpo2Mode(data: ByteArray): SxrEvent {
+        if (data.size < 2) return SxrEvent.Unknown(CMD_SPO2_MODE, data)
+        if (isRejectedPayload(data)) return SxrEvent.CommandError(CMD_SPO2_MODE)
+        val spo2 = data[1].toInt() and 0xFF
+        return if (spo2 in 80..100) {
+            SxrEvent.Standard(DigmaProtocolCodec.IncomingPacket.HeartRate(0, spo2))
+        } else {
+            SxrEvent.CommandAck(CMD_SPO2_MODE)
+        }
+    }
+
+    /**
+     * Detects rejection responses filled with `0xFF` bytes (observed live on Smartline D3 FW `36000201V3704`
+     * returning `23 FF FF FF ...` for unsupported `0x23` combined PPG commands).
+     */
+    private fun isRejectedPayload(data: ByteArray): Boolean {
+        if (data.size < 4) return false
+        val end = minOf(data.size, 6)
+        for (i in 1 until end) {
+            if ((data[i].toInt() and 0xFF) != 0xFF) return false
+        }
+        return true
     }
 
     private fun parseSpo2Result(data: ByteArray): SxrEvent {

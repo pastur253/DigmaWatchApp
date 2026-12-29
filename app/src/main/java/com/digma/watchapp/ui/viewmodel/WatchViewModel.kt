@@ -47,6 +47,7 @@ class WatchViewModel : ViewModel() {
     val connectionState: StateFlow<BleConnectionState> = bleManager.connectionState
     val healthMetrics: StateFlow<HealthMetrics> = bleManager.healthMetrics
     val isSyncing: StateFlow<Boolean> = bleManager.isSyncing
+    val measurementStatusMessage: StateFlow<String?> = bleManager.measurementStatusMessage
     val isScanning: StateFlow<Boolean> = bleScanner.isScanning
     val discoveredDevices: StateFlow<List<WatchDevice>> = bleScanner.discoveredDevices
     val settings: StateFlow<WatchSettings> = app.settings
@@ -163,6 +164,10 @@ class WatchViewModel : ViewModel() {
 
     fun testCombinedPpgSxr(mode: Int = 2): Boolean {
         return bleManager.testCombinedPpgSxr(mode)
+    }
+
+    fun testSpO2ModeSxr(): Boolean {
+        return bleManager.testSpO2ModeSxr(true)
     }
 
     fun stopHeartRate(): Boolean {
