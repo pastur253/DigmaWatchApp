@@ -153,9 +153,15 @@ class BleManager(
     @Volatile
     private var receivedCombinedPpgInCurrentSession = false
     @Volatile
-    private var sensorMode23Rejected = false
+    private var sensorMode23Mode1Rejected = false
+    @Volatile
+    private var sensorMode23Mode2Rejected = false
     @Volatile
     private var spo2Mode3eRejected = false
+    @Volatile
+    private var activeCombinedPpgMode = 0 // 0=none, 1=23:01, 2=23:02, 3=3E:01
+    @Volatile
+    private var lastWriteWasQuiet = false
     @Volatile
     private var receivedHrHistoryInCurrentSync = false
     @Volatile
@@ -287,6 +293,44 @@ class BleManager(
                         action()
                     } catch (e: Exception) {
                         Log.e(TAG, "Command execution error", e)
+                    }
+                }
+            }
+        }
+        scope.launch {
+            historyStore.heartRateHistory.collect { samples ->
+                val latest = samples.lastOrNull() ?: return@collect
+                _healthMetrics.update { current ->
+                    if (current.heartRateBpm == 0 && latest.bpm in 25..250) {
+                        current.copy(heartRateBpm = latest.bpm)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+        scope.launch {
+            historyStore.spO2History.collect { samples ->
+                val latest = samples.lastOrNull() ?: return@collect
+                _healthMetrics.update { current ->
+                    if (current.spO2Percent == 0 && HealthHistoryStore.isValidSpO2(latest.percent)) {
+                        current.copy(spO2Percent = latest.percent)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+        scope.launch {
+            historyStore.bloodPressureHistory.collect { samples ->
+                val latest = samples.lastOrNull() ?: return@collect
+                _healthMetrics.update { current ->
+                    if (current.systolicMmHg == 0 && current.diastolicMmHg == 0 &&
+                        HealthHistoryStore.isValidBloodPressure(latest.systolic, latest.diastolic)
+                    ) {
+                        current.copy(systolicMmHg = latest.systolic, diastolicMmHg = latest.diastolic)
+                    } else {
+                        current
                     }
                 }
             }
@@ -539,7 +583,11 @@ class BleManager(
             status: Int
         ) {
             val success = status == BluetoothGatt.GATT_SUCCESS
-            logDiagnostic("onCharacteristicWrite [${characteristic?.uuid}]: status=$status (${if (success) "Успешно" else "Сбой $status"})")
+            val wasQuiet = lastWriteWasQuiet
+            lastWriteWasQuiet = false
+            if (!success || !wasQuiet) {
+                logDiagnostic("onCharacteristicWrite [${characteristic?.uuid}]: status=$status (${if (success) "Успешно" else "Сбой $status"})")
+            }
             pendingCharWrite.getAndSet(null)?.complete(status)
         }
 
@@ -606,7 +654,7 @@ class BleManager(
             if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
                 val s = settingsProvider()
                 _healthMetrics.update { it.copy(stepGoal = s.stepGoal) }
-                logDiagnostic("SXR: Инициализация канала (AppId, DeviceInfo, Время, Профиль, Цель, Авто-HR, АКБ, Активность, Пульс)...")
+                logDiagnostic("SXR: Инициализация канала (AppId, DeviceInfo, Время, Профиль, Цель, Авто-HR, АКБ, Активность, Возможности)...")
                 sendPacketsSuspend(
                     listOf(
                         SxrKeepFitCodec.buildAppIdPacket(),
@@ -626,33 +674,36 @@ class BleManager(
                         ),
                         SxrKeepFitCodec.buildBatteryQueryPacket(),
                         SxrKeepFitCodec.buildActivityQueryPacket(),
-                        SxrKeepFitCodec.buildActivityHistoryQueryPacket(0L),
-                        SxrKeepFitCodec.buildBandFunctionQueryPacket(),
-                        SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(0L)
+                        SxrKeepFitCodec.buildBandFunctionQueryPacket()
                     ),
-                    delayBetweenMs = 80L
+                    delayBetweenMs = 200L
                 )
-                delay(750)
+                delay(450L)
                 if (gen == connectionGeneration && effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
-                    val midnightEpoch = SxrKeepFitCodec.localMidnightEpochSeconds()
-                    val dayAgoEpoch = (SxrKeepFitCodec.localEpochSeconds() - 86_400L).coerceAtLeast(0L)
-                    if (!receivedActivityHistoryInCurrentSync) {
-                        sendPacketsSuspend(
-                            listOf(SxrKeepFitCodec.buildActivityHistoryQueryPacket(midnightEpoch)),
-                            delayBetweenMs = 0L
-                        )
-                    }
-                    if (!receivedHrHistoryInCurrentSync) {
-                        logDiagnostic("SXR: Повторный запрос истории пульса (за сегодня и 24ч)...")
-                        sendPacketsSuspend(
-                            listOf(
-                                SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(midnightEpoch),
-                                SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(dayAgoEpoch)
-                            ),
-                            delayBetweenMs = 120L
-                        )
-                        delay(450)
-                    }
+                    logDiagnostic("SXR: Запрос истории за сегодня (0x10, 0x16, 0x40, 0x55)...")
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildActivityHistoryQueryPacket(dayOffset = 0)),
+                        delayBetweenMs = 0L
+                    )
+                    delay(500L)
+                    if (gen != connectionGeneration) return
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(dayOffset = 0)),
+                        delayBetweenMs = 0L
+                    )
+                    delay(500L)
+                    if (gen != connectionGeneration) return
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildOxygenHistoryQueryPacket(dayOffset = 0)),
+                        delayBetweenMs = 0L
+                    )
+                    delay(400L)
+                    if (gen != connectionGeneration) return
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildAdvSensorHistoryQueryPacket(dayOffset = 0)),
+                        delayBetweenMs = 0L
+                    )
+                    delay(400L)
                 }
             } else {
                 logDiagnostic("0xAB: Синхронизация времени, АКБ, активности...")
@@ -676,7 +727,11 @@ class BleManager(
                 delay(SXR_KEEPALIVE_INTERVAL_MS)
                 if (gen != connectionGeneration || activeGatt == null) break
                 if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
-                    val ok = sendPacketsSuspend(listOf(SxrKeepFitCodec.buildKeepalivePacket()), delayBetweenMs = 0L)
+                    val ok = sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildKeepalivePacket()),
+                        delayBetweenMs = 0L,
+                        quiet = true
+                    )
                     if (ok) {
                         consecutiveFailedKeepalives = 0
                     } else {
@@ -969,8 +1024,11 @@ class BleManager(
         _measurementStatusMessage.value = null
         receivedHrSampleInCurrentSession = false
         receivedCombinedPpgInCurrentSession = false
-        sensorMode23Rejected = false
+        sensorMode23Mode1Rejected = false
+        sensorMode23Mode2Rejected = false
         spo2Mode3eRejected = false
+        activeCombinedPpgMode = 0
+        lastWriteWasQuiet = false
         confirmedThreeByteSportLayout = null
         lastStepCounterRefreshMs = 0L
         pendingDescriptorWrite.getAndSet(null)?.cancel()
@@ -1400,6 +1458,10 @@ class BleManager(
                     )
                     historyStore.recordHeartRateBatch(sxr.baseEpochSeconds, sxr.bpmSamples)
                     if (lastBpm != null) {
+                        receivedHrSampleInCurrentSession = true
+                        hrFallbackJob?.cancel()
+                        hrIdleFinishJob?.cancel()
+                        hrIdleFinishJob = null
                         _healthMetrics.update { it.copy(isMeasuringHeartRate = false) }
                         updateFromStandardPacket(
                             DigmaProtocolCodec.IncomingPacket.HeartRate(lastBpm, 0),
@@ -1408,6 +1470,14 @@ class BleManager(
                     } else {
                         _healthMetrics.update { it.copy(lastSyncTimestamp = System.currentTimeMillis()) }
                     }
+                    return
+                }
+                is SxrKeepFitCodec.SxrEvent.OxygenHistory -> {
+                    handleOxygenHistory(sxr)
+                    return
+                }
+                is SxrKeepFitCodec.SxrEvent.AdvSensorHistory -> {
+                    handleAdvSensorHistory(sxr)
                     return
                 }
                 is SxrKeepFitCodec.SxrEvent.HeartRateComplete -> {
@@ -1500,6 +1570,8 @@ class BleManager(
                     )
                 }
             }
+            is SxrKeepFitCodec.SxrEvent.OxygenHistory -> handleOxygenHistory(sxrFallback)
+            is SxrKeepFitCodec.SxrEvent.AdvSensorHistory -> handleAdvSensorHistory(sxrFallback)
             is SxrKeepFitCodec.SxrEvent.HeartRateComplete -> {
                 _healthMetrics.update { it.copy(isMeasuringHeartRate = false) }
                 if (sxrFallback.heartRateBpm > 0) {
@@ -1520,28 +1592,130 @@ class BleManager(
         }
     }
 
+    private fun handleOxygenHistory(event: SxrKeepFitCodec.SxrEvent.OxygenHistory) {
+        val now = System.currentTimeMillis()
+        val baseMs = HealthHistoryStore.resolveWatchEpochMs(event.baseEpochSeconds, now)
+        var lastValid = 0
+        var validCount = 0
+        event.spo2Samples.forEachIndexed { index, value ->
+            if (HealthHistoryStore.isValidSpO2(value)) {
+                historyStore.recordSpO2(value, baseMs + index * 60_000L)
+                lastValid = value
+                validCount++
+            }
+        }
+        logDiagnostic("RX SXR История SpO2 (0x40): замеров=$validCount, посл=${lastValid}%")
+        if (lastValid > 0) {
+            _healthMetrics.update { current ->
+                current.copy(
+                    spO2Percent = lastValid,
+                    lastSyncTimestamp = now
+                )
+            }
+            if (_healthMetrics.value.isMeasuringCombinedPpg) {
+                receivedCombinedPpgInCurrentSession = true
+                _measurementStatusMessage.value = "SpO₂ получен: $lastValid%"
+                schedulePpgAutoFinish(connectionGeneration)
+            }
+        } else {
+            _healthMetrics.update { it.copy(lastSyncTimestamp = now) }
+        }
+    }
+
+    private fun handleAdvSensorHistory(event: SxrKeepFitCodec.SxrEvent.AdvSensorHistory) {
+        val now = System.currentTimeMillis()
+        val baseMs = HealthHistoryStore.resolveWatchEpochMs(event.baseEpochSeconds, now)
+        var lastSys = 0
+        var lastDia = 0
+        var lastStress = 0
+        var validBpCount = 0
+        event.records.forEach { rec ->
+            val ts = baseMs + rec.offsetMinutes * 60_000L
+            if (HealthHistoryStore.isValidBloodPressure(rec.systolic, rec.diastolic)) {
+                historyStore.recordBloodPressure(rec.systolic, rec.diastolic, ts)
+                lastSys = rec.systolic
+                lastDia = rec.diastolic
+                validBpCount++
+            }
+            if (rec.stress in 1..100) {
+                lastStress = rec.stress
+            }
+        }
+        logDiagnostic(
+            "RX SXR История датчиков (0x55): АД=$validBpCount (посл=$lastSys/$lastDia), стресс=$lastStress"
+        )
+        _healthMetrics.update { current ->
+            current.copy(
+                systolicMmHg = if (lastSys > 0 && lastDia > 0) lastSys else current.systolicMmHg,
+                diastolicMmHg = if (lastSys > 0 && lastDia > 0) lastDia else current.diastolicMmHg,
+                stressLevel = if (lastStress in 1..100) lastStress else current.stressLevel,
+                lastSyncTimestamp = now
+            )
+        }
+        if (lastSys > 0 && lastDia > 0 && _healthMetrics.value.isMeasuringCombinedPpg) {
+            receivedCombinedPpgInCurrentSession = true
+            _measurementStatusMessage.value = "АД получено: $lastSys/$lastDia"
+            schedulePpgAutoFinish(connectionGeneration)
+        }
+    }
+
     private fun handleSxrCommandError(opcode: Int) {
         val gen = connectionGeneration
         if (opcode == SxrKeepFitCodec.CMD_SENSOR_MODE || opcode == 0xA3) {
-            sensorMode23Rejected = true
+            when (activeCombinedPpgMode) {
+                1 -> sensorMode23Mode1Rejected = true
+                2 -> sensorMode23Mode2Rejected = true
+                else -> {
+                    sensorMode23Mode1Rejected = true
+                    sensorMode23Mode2Rejected = true
+                }
+            }
             if (_healthMetrics.value.isMeasuringCombinedPpg) {
-                if (!spo2Mode3eRejected && canTransmit()) {
-                    logDiagnostic("SXR PPG: 0x23 отклонён прошивкой, пробуем SpO2 0x3E...")
-                    _measurementStatusMessage.value = "Режим 0x23 не поддерживается, пробуем SpO₂ (0x3E)..."
-                    enqueueCommand(gen) {
-                        sendPacketsSuspend(listOf(SxrKeepFitCodec.buildSpO2ModePacket(start = true)), delayBetweenMs = 0L)
+                when {
+                    !sensorMode23Mode1Rejected && canTransmit() -> {
+                        activeCombinedPpgMode = 1
+                        logDiagnostic("SXR PPG: пробуем режим 0x23 mode=1 (АД/PPG)...")
+                        _measurementStatusMessage.value = "Пробуем режим замера АД/PPG (0x23 mode=1)..."
+                        enqueueCommand(gen) {
+                            sendPacketsSuspend(
+                                listOf(SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 1)),
+                                delayBetweenMs = 0L
+                            )
+                        }
                     }
-                } else {
-                    ppgTimeoutJob?.cancel()
-                    ppgTimeoutJob = null
-                    _healthMetrics.update { it.copy(isMeasuringCombinedPpg = false) }
-                    _measurementStatusMessage.value =
-                        "Прошивка часов не поддерживает удалённый запуск SpO₂/АД. Запустите замер на экране часов."
+                    !sensorMode23Mode2Rejected && canTransmit() -> {
+                        activeCombinedPpgMode = 2
+                        logDiagnostic("SXR PPG: 0x23 mode=1 отклонён, пробуем 0x23 mode=2 (SpO2/PPG)...")
+                        _measurementStatusMessage.value = "Режим mode=1 не поддерживается, пробуем SpO₂ (0x23 mode=2)..."
+                        enqueueCommand(gen) {
+                            sendPacketsSuspend(
+                                listOf(SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 2)),
+                                delayBetweenMs = 0L
+                            )
+                        }
+                    }
+                    !spo2Mode3eRejected && canTransmit() -> {
+                        activeCombinedPpgMode = 3
+                        logDiagnostic("SXR PPG: 0x23 отклонён прошивкой, пробуем SpO2 0x3E...")
+                        _measurementStatusMessage.value = "Режим 0x23 не поддерживается, пробуем SpO₂ (0x3E)..."
+                        enqueueCommand(gen) {
+                            sendPacketsSuspend(listOf(SxrKeepFitCodec.buildSpO2ModePacket(start = true)), delayBetweenMs = 0L)
+                        }
+                    }
+                    else -> {
+                        activeCombinedPpgMode = 0
+                        ppgTimeoutJob?.cancel()
+                        ppgTimeoutJob = null
+                        _healthMetrics.update { it.copy(isMeasuringCombinedPpg = false) }
+                        _measurementStatusMessage.value =
+                            "Прошивка часов не поддерживает удалённый запуск SpO₂/АД. Запустите замер на экране часов."
+                    }
                 }
             }
         } else if (opcode == SxrKeepFitCodec.CMD_SPO2_MODE || opcode == 0xBE) {
             spo2Mode3eRejected = true
             if (_healthMetrics.value.isMeasuringCombinedPpg) {
+                activeCombinedPpgMode = 0
                 ppgTimeoutJob?.cancel()
                 ppgTimeoutJob = null
                 _healthMetrics.update { it.copy(isMeasuringCombinedPpg = false) }
@@ -1713,7 +1887,8 @@ class BleManager(
 
     private suspend fun sendPacketsSuspend(
         packets: List<ByteArray>,
-        delayBetweenMs: Long = 45L
+        delayBetweenMs: Long = 45L,
+        quiet: Boolean = false
     ): Boolean = writeMutex.withLock {
         val gatt = activeGatt
         val char = writeCharacteristic
@@ -1728,7 +1903,7 @@ class BleManager(
 
         var allOk = true
         packets.forEachIndexed { index, packet ->
-            val ok = writeSinglePacketSuspend(gatt, char, packet)
+            val ok = writeSinglePacketSuspend(gatt, char, packet, quiet = quiet)
             if (!ok) allOk = false
             if (index < packets.lastIndex && delayBetweenMs > 0L) {
                 delay(delayBetweenMs)
@@ -1742,10 +1917,13 @@ class BleManager(
     private suspend fun writeSinglePacketSuspend(
         gatt: BluetoothGatt,
         char: BluetoothGattCharacteristic,
-        packet: ByteArray
+        packet: ByteArray,
+        quiet: Boolean = false
     ): Boolean {
         val hexStr = packet.joinToString(" ") { String.format(Locale.US, "%02X", it) }
-        logDiagnostic("TX [${char.uuid}]: $hexStr")
+        if (!quiet) {
+            logDiagnostic("TX [${char.uuid}]: $hexStr")
+        }
 
         val canWriteNoResp = (char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
         val writeType = if (canWriteNoResp) {
@@ -1754,6 +1932,7 @@ class BleManager(
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         }
         char.writeType = writeType
+        lastWriteWasQuiet = quiet
 
         val deferred = CompletableDeferred<Int>()
         pendingCharWrite.set(deferred)
@@ -1766,19 +1945,24 @@ class BleManager(
                 if (gatt.writeCharacteristic(char)) 0 else -1
             }
         } catch (e: Exception) {
+            lastWriteWasQuiet = false
             logDiagnostic("TX Исключение: ${e.localizedMessage}")
             pendingCharWrite.compareAndSet(deferred, null)
             return false
         }
 
-        logDiagnostic("TX Результат: code=$status (type=${if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) "NO_RESP" else "DEFAULT"})")
+        if (!quiet || status != 0) {
+            logDiagnostic("TX Результат: code=$status (type=${if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) "NO_RESP" else "DEFAULT"})")
+        }
         if (status != 0) {
+            lastWriteWasQuiet = false
             pendingCharWrite.compareAndSet(deferred, null)
             return false
         }
 
         val cbStatus = withTimeoutOrNull(GATT_OP_TIMEOUT_MS) { deferred.await() }
         if (cbStatus == null) {
+            lastWriteWasQuiet = false
             pendingCharWrite.compareAndSet(deferred, null)
             return false
         }
@@ -1978,18 +2162,21 @@ class BleManager(
         if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
             if (start) {
                 enqueueCommand(gen) {
-                    sendPacketsSuspend(listOf(SxrKeepFitCodec.buildHeartRateStartPacket()), delayBetweenMs = 0L)
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildHeartRateStartPacket(durationSeconds = 180, mode = 0)),
+                        delayBetweenMs = 0L
+                    )
                 }
                 startHeartRateFallbackSequence(gen)
             } else {
                 enqueueCommand(gen) {
-                    val stopPackets = buildList {
-                        add(SxrKeepFitCodec.buildHeartRateStopPacket())
-                        if (!sensorMode23Rejected) {
-                            add(SxrKeepFitCodec.buildCombinedMeasurementStopPacket())
-                        }
-                    }
-                    sendPacketsSuspend(stopPackets, delayBetweenMs = 80L)
+                    sendPacketsSuspend(
+                        listOf(
+                            SxrKeepFitCodec.buildHeartRateStopPacket(mode = 0),
+                            SxrKeepFitCodec.buildHeartRateStopPacket(mode = 1)
+                        ),
+                        delayBetweenMs = 80L
+                    )
                 }
             }
         } else {
@@ -2005,82 +2192,46 @@ class BleManager(
 
     private fun startHeartRateFallbackSequence(gen: Long) {
         hrFallbackJob = scope.launch {
-            // Give the optical PPG sensor on the watch time to lock without resetting mode=0/ref=0.
-            delay(8_000L)
+            // Give the optical PPG sensor on the watch an uninterrupted 25s window to lock (mode=0).
+            delay(25_000L)
             if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
             if (!_healthMetrics.value.isMeasuringHeartRate || receivedHrSampleInCurrentSession) return@launch
 
-            logDiagnostic("SXR HR: опрашиваем буфер пульса (0x16)...")
-            receivedHrHistoryInCurrentSync = false
+            logDiagnostic("SXR HR: пробуем альтернативный режим 0x14 (180s, mode=1)...")
             enqueueCommand(gen) {
                 sendPacketsSuspend(
-                    listOf(
-                        SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(0L),
-                        SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(SxrKeepFitCodec.localMidnightEpochSeconds())
-                    ),
-                    delayBetweenMs = 120L
+                    listOf(SxrKeepFitCodec.buildHeartRateStartPacket(durationSeconds = 180, mode = 1)),
+                    delayBetweenMs = 0L
                 )
             }
 
-            delay(4_000L)
-            if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
-            if (!_healthMetrics.value.isMeasuringHeartRate || receivedHrSampleInCurrentSession) return@launch
-            logDiagnostic("SXR HR: пробуем альтернативный режим 0x14 (ref=1, mode=1)...")
-            enqueueCommand(gen) {
-                sendPacketsSuspend(listOf(SxrKeepFitCodec.buildHeartRateModePacket(referenceValue = 1L, mode = 1)), delayBetweenMs = 0L)
-            }
-
-            if (!sensorMode23Rejected) {
-                for ((waitMs, label, builder) in listOf(
-                    Triple(8_000L, "PPG 0x23 (mode=1)") {
-                        SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 1)
-                    },
-                    Triple(8_000L, "PPG 0x23 (mode=2)") {
-                        SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 2)
-                    }
-                )) {
-                    delay(waitMs)
-                    if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
-                    if (!_healthMetrics.value.isMeasuringHeartRate || receivedHrSampleInCurrentSession || sensorMode23Rejected) break
-                    logDiagnostic("SXR HR: пробуем альтернативный режим $label...")
-                    enqueueCommand(gen) {
-                        sendPacketsSuspend(listOf(builder()), delayBetweenMs = 0L)
-                    }
-                }
-            }
-
-            delay(10_000L)
+            delay(20_000L)
             if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
             if (!_healthMetrics.value.isMeasuringHeartRate || receivedHrSampleInCurrentSession) return@launch
 
-            logDiagnostic("SXR HR: финальный опрос истории пульса (0x16)...")
+            logDiagnostic("SXR HR: финальный опрос истории пульса за сегодня (0x16 dayOffset=0)...")
             enqueueCommand(gen) {
                 sendPacketsSuspend(
-                    listOf(
-                        SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(0L),
-                        SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(
-                            (SxrKeepFitCodec.localEpochSeconds() - 86_400L).coerceAtLeast(0L)
-                        )
-                    ),
-                    delayBetweenMs = 120L
+                    listOf(SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(dayOffset = 0)),
+                    delayBetweenMs = 0L
                 )
             }
 
-            delay(3_000L)
+            delay(5_000L)
             if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
             if (_healthMetrics.value.isMeasuringHeartRate && !receivedHrSampleInCurrentSession) {
                 logDiagnostic("SXR HR: таймаут ожидания замера пульса")
                 _healthMetrics.update { it.copy(isMeasuringHeartRate = false) }
                 _measurementStatusMessage.value =
-                    "Пульс не получен за 40 с — проверьте посадку часов или запустите замер на часах."
+                    "Пульс не получен за 50 с — проверьте посадку часов или запустите замер на часах."
                 enqueueCommand(gen) {
-                    val stopPackets = buildList {
-                        add(SxrKeepFitCodec.buildHeartRateStopPacket())
-                        if (!sensorMode23Rejected) {
-                            add(SxrKeepFitCodec.buildCombinedMeasurementStopPacket())
-                        }
-                    }
-                    sendPacketsSuspend(stopPackets, delayBetweenMs = 80L)
+                    sendPacketsSuspend(
+                        listOf(
+                            SxrKeepFitCodec.buildHeartRateStopPacket(mode = 0),
+                            SxrKeepFitCodec.buildHeartRateStopPacket(mode = 1)
+                        ),
+                        delayBetweenMs = 80L
+                    )
                 }
             }
         }
@@ -2088,22 +2239,34 @@ class BleManager(
 
     fun queryHeartRateHistory(): Boolean {
         if (!canTransmit()) return false
-        logDiagnostic("Команда: Запрос истории пульса (0x16)...")
+        logDiagnostic("Команда: Запрос истории датчиков (0x16, 0x40, 0x55)...")
         receivedHrHistoryInCurrentSync = false
         val gen = connectionGeneration
         enqueueCommand(gen) {
             if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
-                sendPacketsSuspend(listOf(SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(0L)), delayBetweenMs = 0L)
+                sendPacketsSuspend(
+                    listOf(SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(dayOffset = 0)),
+                    delayBetweenMs = 0L
+                )
                 delay(650L)
                 if (!receivedHrHistoryInCurrentSync && gen == connectionGeneration) {
                     sendPacketsSuspend(
-                        listOf(
-                            SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(SxrKeepFitCodec.localMidnightEpochSeconds()),
-                            SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(
-                                (SxrKeepFitCodec.localEpochSeconds() - 86_400L).coerceAtLeast(0L)
-                            )
-                        ),
-                        delayBetweenMs = 120L
+                        listOf(SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(dayOffset = 1)),
+                        delayBetweenMs = 0L
+                    )
+                    delay(400L)
+                }
+                if (gen == connectionGeneration) {
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildOxygenHistoryQueryPacket(dayOffset = 0)),
+                        delayBetweenMs = 0L
+                    )
+                    delay(400L)
+                }
+                if (gen == connectionGeneration) {
+                    sendPacketsSuspend(
+                        listOf(SxrKeepFitCodec.buildAdvSensorHistoryQueryPacket(dayOffset = 0)),
+                        delayBetweenMs = 0L
                     )
                 }
             }
@@ -2123,42 +2286,73 @@ class BleManager(
             receivedCombinedPpgInCurrentSession = false
         } else {
             _measurementStatusMessage.value = null
+            activeCombinedPpgMode = 0
         }
         val gen = connectionGeneration
         if (effectiveProtocol() == WatchProtocolMode.SXR_KEEPFIT) {
             if (start) {
-                if (sensorMode23Rejected && spo2Mode3eRejected) {
-                    _healthMetrics.update { it.copy(isMeasuringCombinedPpg = false, isMeasuringHeartRate = false) }
-                    _measurementStatusMessage.value =
-                        "Прошивка часов не поддерживает удалённый запуск SpO₂/АД. Запустите замер на экране часов."
-                    logDiagnostic("SXR PPG: 0x23 и 0x3E ранее отклонены прошивкой — повтор пропущен")
-                    return false
+                val startPacket: ByteArray
+                when {
+                    !sensorMode23Mode1Rejected -> {
+                        activeCombinedPpgMode = 1
+                        _measurementStatusMessage.value = "Идёт замер SpO₂ и АД (0x23 mode=1, держите руку неподвижно)..."
+                        logDiagnostic("Команда: Замер SpO2 / АД (0x23 mode=1)...")
+                        startPacket = SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 1)
+                    }
+                    !sensorMode23Mode2Rejected -> {
+                        activeCombinedPpgMode = 2
+                        _measurementStatusMessage.value = "Идёт замер SpO₂ и АД (0x23 mode=2, держите руку неподвижно)..."
+                        logDiagnostic("Команда: Замер SpO2 / АД (0x23 mode=2)...")
+                        startPacket = SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 2)
+                    }
+                    !spo2Mode3eRejected -> {
+                        activeCombinedPpgMode = 3
+                        _measurementStatusMessage.value = "Идёт замер SpO₂ (0x3E)..."
+                        logDiagnostic("Команда: Замер SpO2 (0x3E mode=1)...")
+                        startPacket = SxrKeepFitCodec.buildSpO2ModePacket(start = true)
+                    }
+                    else -> {
+                        activeCombinedPpgMode = 0
+                        _healthMetrics.update { it.copy(isMeasuringCombinedPpg = false, isMeasuringHeartRate = false) }
+                        _measurementStatusMessage.value =
+                            "Прошивка часов не поддерживает удалённый запуск SpO₂/АД. Запустите замер на экране часов."
+                        logDiagnostic("SXR PPG: 0x23 (mode=1/2) и 0x3E ранее отклонены прошивкой — повтор пропущен")
+                        return false
+                    }
                 }
                 _healthMetrics.update { it.copy(isMeasuringCombinedPpg = true, isMeasuringHeartRate = false) }
-                val startPacket = if (!sensorMode23Rejected) {
-                    _measurementStatusMessage.value = "Идёт замер SpO₂ и АД (держите руку неподвижно)..."
-                    logDiagnostic("Команда: Замер SpO2 / АД (0x23 mode=2)...")
-                    SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = 2)
-                } else {
-                    _measurementStatusMessage.value = "Идёт замер SpO₂ (0x3E)..."
-                    logDiagnostic("Команда: Замер SpO2 (0x3E mode=1)...")
-                    SxrKeepFitCodec.buildSpO2ModePacket(start = true)
-                }
                 enqueueCommand(gen) {
                     sendPacketsSuspend(listOf(startPacket), delayBetweenMs = 0L)
                 }
                 ppgTimeoutJob = scope.launch {
                     delay(45_000L)
                     if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
+                    if (_healthMetrics.value.isMeasuringCombinedPpg && !receivedCombinedPpgInCurrentSession) {
+                        logDiagnostic("SXR PPG: опрашиваем оффлайн-буферы SpO2 (0x40) и АД (0x55)...")
+                        enqueueCommand(gen) {
+                            sendPacketsSuspend(
+                                listOf(
+                                    SxrKeepFitCodec.buildOxygenHistoryQueryPacket(dayOffset = 0),
+                                    SxrKeepFitCodec.buildAdvSensorHistoryQueryPacket(dayOffset = 0)
+                                ),
+                                delayBetweenMs = 400L
+                            )
+                        }
+                        delay(5_000L)
+                    }
+                    if (!isActive || gen != connectionGeneration || activeGatt == null) return@launch
                     if (_healthMetrics.value.isMeasuringCombinedPpg) {
                         logDiagnostic("SXR PPG: таймаут ожидания замера SpO2/АД")
+                        activeCombinedPpgMode = 0
                         _healthMetrics.update { it.copy(isMeasuringCombinedPpg = false) }
                         _measurementStatusMessage.value =
                             "Данные SpO₂ / АД не получены — проверьте посадку часов или запустите замер на часах."
                         enqueueCommand(gen) {
                             val stops = buildList {
+                                if (!sensorMode23Mode1Rejected || !sensorMode23Mode2Rejected) {
+                                    add(SxrKeepFitCodec.buildCombinedMeasurementStopPacket())
+                                }
                                 if (!spo2Mode3eRejected) add(SxrKeepFitCodec.buildSpO2ModePacket(start = false))
-                                if (!sensorMode23Rejected) add(SxrKeepFitCodec.buildCombinedMeasurementStopPacket())
                             }
                             if (stops.isNotEmpty()) {
                                 sendPacketsSuspend(stops, delayBetweenMs = 80L)
@@ -2171,8 +2365,10 @@ class BleManager(
                 logDiagnostic("Команда: Остановка замера SpO2 / АД...")
                 enqueueCommand(gen) {
                     val stops = buildList {
+                        if (!sensorMode23Mode1Rejected || !sensorMode23Mode2Rejected) {
+                            add(SxrKeepFitCodec.buildCombinedMeasurementStopPacket())
+                        }
                         if (!spo2Mode3eRejected) add(SxrKeepFitCodec.buildSpO2ModePacket(start = false))
-                        if (!sensorMode23Rejected) add(SxrKeepFitCodec.buildCombinedMeasurementStopPacket())
                     }
                     if (stops.isNotEmpty()) {
                         sendPacketsSuspend(stops, delayBetweenMs = 80L)
@@ -2239,18 +2435,40 @@ class BleManager(
         return sendPacket(DigmaProtocolCodec.padToLength(DigmaProtocolCodec.buildFindWatchPacket(), 20))
     }
 
-    fun testHeartRateSxrMode(): Boolean {
-        logDiagnostic("ТЕСТ: HR 0x14 (ref=1, mode=1)")
-        return sendPacket(SxrKeepFitCodec.buildHeartRateModePacket(referenceValue = 1L, mode = 1))
+    fun testHeartRateSxrMode0(): Boolean {
+        logDiagnostic("ТЕСТ: HR 0x14 (180s, mode=0)")
+        return sendPacket(SxrKeepFitCodec.buildHeartRateStartPacket(durationSeconds = 180, mode = 0))
     }
 
-    fun testCombinedPpgSxr(mode: Int = 2): Boolean {
+    fun testHeartRateSxrMode(): Boolean {
+        logDiagnostic("ТЕСТ: HR 0x14 (180s, mode=1)")
+        return sendPacket(SxrKeepFitCodec.buildHeartRateStartPacket(durationSeconds = 180, mode = 1))
+    }
+
+    fun testCombinedPpgSxr(mode: Int = 1): Boolean {
+        activeCombinedPpgMode = mode
         logDiagnostic("ТЕСТ: PPG 0x23 (mode=$mode)")
         return sendPacket(SxrKeepFitCodec.buildCombinedMeasurementStartPacket(mode = mode))
     }
 
     fun testSpO2ModeSxr(start: Boolean = true): Boolean {
+        if (start) activeCombinedPpgMode = 3
         logDiagnostic("ТЕСТ: SpO2 0x3E (start=$start)")
         return sendPacket(SxrKeepFitCodec.buildSpO2ModePacket(start = start))
+    }
+
+    fun testBandFunctionQuery(): Boolean {
+        logDiagnostic("ТЕСТ: Возможности часов (0x20)")
+        return sendPacket(SxrKeepFitCodec.buildBandFunctionQueryPacket())
+    }
+
+    fun testOxygenHistoryQuery(): Boolean {
+        logDiagnostic("ТЕСТ: История SpO2 (0x40 day=0)")
+        return sendPacket(SxrKeepFitCodec.buildOxygenHistoryQueryPacket(dayOffset = 0))
+    }
+
+    fun testAdvSensorHistoryQuery(): Boolean {
+        logDiagnostic("ТЕСТ: История датчиков (0x55 day=0)")
+        return sendPacket(SxrKeepFitCodec.buildAdvSensorHistoryQueryPacket(dayOffset = 0))
     }
 }

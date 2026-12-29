@@ -44,9 +44,11 @@ object SxrKeepFitCodec {
     const val CMD_KEEPALIVE = 0x3A
     const val CMD_SPO2_MODE = 0x3E
     const val CMD_SPO2_RESULT = 0x3F
+    const val CMD_OXYGEN_HISTORY = 0x40
     const val CMD_APP_ID = 0x48
     const val CMD_BIND_INFO = 0x4B
     const val CMD_STEP_COUNTER = 0x51
+    const val CMD_ADV_SENSOR_HISTORY = 0x55
     const val CMD_FIRMWARE_VERSION = 0xF6
 
     const val BIND_ACTION_INIT = 0
@@ -86,8 +88,18 @@ object SxrKeepFitCodec {
             val diastolic: Int,
             val spO2Percent: Int,
             val fatigue: Int,
-            val stress: Int
+            val stress: Int,
+            val bloodSugarRaw: Int = 0,
+            val hrv: Int = 0
         ) : SxrEvent()
+        data class AdvSensorRecord(
+            val offsetMinutes: Int,
+            val systolic: Int,
+            val diastolic: Int,
+            val bloodSugarRaw: Int,
+            val stress: Int,
+            val hrv: Int
+        )
         data class StepCounter(val cumulativeSteps: Int) : SxrEvent()
         data class ActivityBuckets(
             val baseEpochSeconds: Long,
@@ -96,6 +108,14 @@ object SxrKeepFitCodec {
         data class HeartRateHistory(
             val baseEpochSeconds: Long,
             val bpmSamples: List<Int>
+        ) : SxrEvent()
+        data class OxygenHistory(
+            val baseEpochSeconds: Long,
+            val spo2Samples: List<Int>
+        ) : SxrEvent()
+        data class AdvSensorHistory(
+            val baseEpochSeconds: Long,
+            val records: List<AdvSensorRecord>
         ) : SxrEvent()
         data class HeartRateComplete(val heartRateBpm: Int) : SxrEvent()
         data class CommandAck(val opcode: Int) : SxrEvent()
@@ -195,11 +215,19 @@ object SxrKeepFitCodec {
         writeU32Le(packet, 1, stepGoal.coerceIn(1_000, 100_000).toLong())
     }
 
-    /** Builds a `0x19` automatic heart-rate monitoring config (`byte[1]` = enabled, `byte[2]` = interval min). */
+    /**
+     * Builds a `0x19` automatic heart-rate monitoring schedule matching the official SXR SDK:
+     * `[0x19, startHH, startMM, endHH, endMM, enabled(0/1), intervalMinutes, 0x01]`.
+     */
     fun buildAutoHeartRatePacket(enabled: Boolean, intervalMinutes: Int = 30): ByteArray =
         frame(CMD_AUTO_HEART) { packet ->
-            packet[1] = if (enabled) 0x01 else 0x00
-            packet[2] = if (enabled) intervalMinutes.coerceIn(5, 240).toByte() else 0x00
+            packet[1] = 0x00 // start hour 00
+            packet[2] = 0x00 // start min 00
+            packet[3] = 0x17 // end hour 23
+            packet[4] = 0x3B // end min 59
+            packet[5] = if (enabled) 0x01 else 0x00
+            packet[6] = intervalMinutes.coerceIn(5, 240).toByte()
+            packet[7] = 0x01 // vendor SDK constant
         }
 
     fun buildBatteryQueryPacket(): ByteArray = frame(CMD_BATTERY)
@@ -208,14 +236,28 @@ object SxrKeepFitCodec {
 
     fun buildActivityQueryPacket(): ByteArray = frame(CMD_CURRENT_SPORT)
 
-    fun buildActivityHistoryQueryPacket(sinceEpochSeconds: Long = 0L): ByteArray =
+    /** Requests activity + sleep history for one day (`byte[1]` = day offset, `0` = today, `1` = yesterday). */
+    fun buildActivityHistoryQueryPacket(dayOffset: Int = 0): ByteArray =
         frame(CMD_ACTIVITY_HISTORY) { packet ->
-            writeU32Le(packet, 1, sinceEpochSeconds)
+            packet[1] = dayOffset.coerceIn(0, 27).toByte()
         }
 
-    fun buildHeartRateHistoryQueryPacket(sinceEpochSeconds: Long = 0L): ByteArray =
+    /** Requests heart-rate history for one day (`byte[1]` = day offset, `0` = today, `1` = yesterday). */
+    fun buildHeartRateHistoryQueryPacket(dayOffset: Int = 0): ByteArray =
         frame(CMD_HEART_RATE_HISTORY) { packet ->
-            writeU32Le(packet, 1, sinceEpochSeconds)
+            packet[1] = dayOffset.coerceIn(0, 27).toByte()
+        }
+
+    /** Requests offline SpO2 history (`0x40`) for one day (`byte[1]` = day offset). */
+    fun buildOxygenHistoryQueryPacket(dayOffset: Int = 0): ByteArray =
+        frame(CMD_OXYGEN_HISTORY) { packet ->
+            packet[1] = dayOffset.coerceIn(0, 27).toByte()
+        }
+
+    /** Requests offline advanced sensor history (`0x55`: BP/sugar/stress/HRV) for one day (`byte[1]` = day offset). */
+    fun buildAdvSensorHistoryQueryPacket(dayOffset: Int = 0): ByteArray =
+        frame(CMD_ADV_SENSOR_HISTORY) { packet ->
+            packet[1] = dayOffset.coerceIn(0, 27).toByte()
         }
 
     fun buildBandFunctionQueryPacket(): ByteArray = frame(CMD_BAND_FUNCTION)
@@ -224,22 +266,26 @@ object SxrKeepFitCodec {
         packet[1] = intensity.coerceIn(1, 255).toByte()
     }
 
-    fun buildHeartRateStartPacket(): ByteArray = frame(CMD_HEART_RATE_START) { packet ->
-        // bytes[1..4]=reference_u32le (0xB4 = 180s), byte[5]=mode_code (1 = active)
-        packet[1] = 0xB4.toByte()
-        packet[5] = 0x01
-    }
+    /**
+     * Starts live heart-rate measurement (`0x14`). Official SXR SDK sends
+     * `setHeartRateMode(true, 180, 0)` → `[0x14, 0xB4, 0x00, 0x00, 0x00, 0x00, ...]`.
+     */
+    fun buildHeartRateStartPacket(durationSeconds: Int = 180, mode: Int = 0): ByteArray =
+        frame(CMD_HEART_RATE_START) { packet ->
+            writeU32Le(packet, 1, durationSeconds.coerceIn(10, 600).toLong())
+            packet[5] = (mode and 0xFF).toByte()
+        }
 
     /** Builds a `0x14` setHeartRateMode request with explicit reference value and mode byte. */
     fun buildHeartRateModePacket(
         referenceValue: Long = 0L,
-        mode: Int = 1
+        mode: Int = 0
     ): ByteArray = frame(CMD_HEART_RATE_START) { packet ->
         writeU32Le(packet, 1, referenceValue)
         packet[5] = (mode and 0xFF).toByte()
     }
 
-    fun buildHeartRateStopPacket(mode: Int = 1): ByteArray = frame(CMD_HEART_RATE_STOP) { packet ->
+    fun buildHeartRateStopPacket(mode: Int = 0): ByteArray = frame(CMD_HEART_RATE_STOP) { packet ->
         packet[5] = (mode and 0xFF).toByte()
     }
 
@@ -341,10 +387,12 @@ object SxrKeepFitCodec {
             CMD_BAND_FUNCTION -> parseBandCapabilities(data)
             CMD_COMBINED_SENSOR -> parseCombinedSensor(data)
             CMD_SPO2_RESULT -> parseSpo2Result(data)
+            CMD_OXYGEN_HISTORY -> parseOxygenHistory(data)
             CMD_BIND_INFO -> parseBindNotify(data)
             CMD_STEP_COUNTER -> parseStepCounter(data)
+            CMD_ADV_SENSOR_HISTORY -> parseAdvSensorHistory(data)
             CMD_FIRMWARE_VERSION -> parseFirmwareVersion(data)
-            0x81, 0x82, 0x83, 0x84, 0x8B, 0x8C, 0x92, 0x94, 0x95, 0x99, 0x9A, 0xA0, 0xA3, 0xA5, 0xBE -> SxrEvent.CommandError(opcode)
+            0x81, 0x82, 0x83, 0x84, 0x8B, 0x8C, 0x90, 0x92, 0x94, 0x95, 0x96, 0x99, 0x9A, 0xA0, 0xA3, 0xA5, 0xA6, 0xB9, 0xBE -> SxrEvent.CommandError(opcode)
             else -> SxrEvent.Unknown(opcode, data)
         }
     }
@@ -510,6 +558,18 @@ object SxrKeepFitCodec {
             return SxrEvent.HeartRateHistory(baseEpochSeconds = 0L, bpmSamples = emptyList())
         }
 
+        // Official SXR 0x16 0xA0 data block: bytes[2..5]=base epoch u32le, bytes[6..7]=metadata (skip),
+        // bytes[8..13]=first 6 samples (avg → min 0), bytes[14..19]=next 6 samples (avg → min 1).
+        if (sub == 0xA0 && data.size >= 20) {
+            val baseEpoch = u32le(data, 2)
+            val avg1 = averageValidBpm(data, 8, 14)
+            val avg2 = averageValidBpm(data, 14, 20)
+            return SxrEvent.HeartRateHistory(
+                baseEpochSeconds = baseEpoch,
+                bpmSamples = listOfNotNull(avg1, avg2)
+            )
+        }
+
         val useShiftedTimestamp = ts1 < 1_500_000_000L && ts2 >= 1_500_000_000L
         val baseEpochSeconds = if (useShiftedTimestamp) ts2 else ts1
         val sampleStartIndex = if (useShiftedTimestamp) 6 else 5
@@ -526,6 +586,19 @@ object SxrKeepFitCodec {
             emptyList()
         }
         return SxrEvent.HeartRateHistory(baseEpochSeconds = baseEpochSeconds, bpmSamples = samples)
+    }
+
+    private fun averageValidBpm(data: ByteArray, fromInclusive: Int, toExclusive: Int): Int? {
+        var sum = 0
+        var count = 0
+        for (i in fromInclusive until minOf(toExclusive, data.size)) {
+            val v = data[i].toInt() and 0xFF
+            if (v in 25..250) {
+                sum += v
+                count++
+            }
+        }
+        return if (count > 0) (sum + count / 2) / count else null
     }
 
     private fun parseHeartRateComplete(data: ByteArray): SxrEvent {
@@ -553,6 +626,7 @@ object SxrKeepFitCodec {
 
     private fun parseCombinedSensor(data: ByteArray): SxrEvent {
         if (data.size < 6) return SxrEvent.Unknown(CMD_COMBINED_SENSOR, data)
+        if (isRejectedPayload(data)) return SxrEvent.CommandError(CMD_COMBINED_SENSOR)
         val hrRaw = data[1].toInt() and 0xFF
         val hr = if (hrRaw in 25..250) hrRaw else 0
         val systolic = data[2].toInt() and 0xFF
@@ -561,13 +635,17 @@ object SxrKeepFitCodec {
         val spo2 = if (spo2Raw in 80..100) spo2Raw else 0
         val fatigue = data[5].toInt() and 0xFF
         val stress = if (data.size > 6) data[6].toInt() and 0xFF else 0
+        val bloodSugarRaw = if (data.size > 7) data[7].toInt() and 0xFF else 0
+        val hrv = if (data.size > 8) data[8].toInt() and 0xFF else 0
         return SxrEvent.SensorSnapshot(
             heartRateBpm = hr,
             systolic = systolic,
             diastolic = diastolic,
             spO2Percent = spo2,
             fatigue = fatigue,
-            stress = stress
+            stress = stress,
+            bloodSugarRaw = bloodSugarRaw,
+            hrv = hrv
         )
     }
 
@@ -597,12 +675,41 @@ object SxrKeepFitCodec {
 
     private fun parseSpo2Result(data: ByteArray): SxrEvent {
         if (data.size < 2) return SxrEvent.Unknown(CMD_SPO2_RESULT, data)
+        if (isRejectedPayload(data)) return SxrEvent.CommandError(CMD_SPO2_RESULT)
         val spo2 = data[1].toInt() and 0xFF
         return if (spo2 in 80..100) {
             SxrEvent.Standard(DigmaProtocolCodec.IncomingPacket.HeartRate(0, spo2))
         } else {
             SxrEvent.CommandAck(CMD_SPO2_RESULT)
         }
+    }
+
+    private fun parseOxygenHistory(data: ByteArray): SxrEvent {
+        if (data.size < 6) return SxrEvent.Unknown(CMD_OXYGEN_HISTORY, data)
+        if (isRejectedPayload(data)) return SxrEvent.CommandError(CMD_OXYGEN_HISTORY)
+        val baseEpochSeconds = u32le(data, 1)
+        val samples = (5 until minOf(data.size, 20)).map { data[it].toInt() and 0xFF }
+        return SxrEvent.OxygenHistory(baseEpochSeconds = baseEpochSeconds, spo2Samples = samples)
+    }
+
+    private fun parseAdvSensorHistory(data: ByteArray): SxrEvent {
+        if (data.size < 10) return SxrEvent.Unknown(CMD_ADV_SENSOR_HISTORY, data)
+        if (isRejectedPayload(data)) return SxrEvent.CommandError(CMD_ADV_SENSOR_HISTORY)
+        val baseEpochSeconds = u32le(data, 1)
+        val records = mutableListOf<SxrEvent.AdvSensorRecord>()
+        for (index in 0..2) {
+            val offset = 5 + index * 5
+            if (offset + 4 >= data.size) break
+            records += SxrEvent.AdvSensorRecord(
+                offsetMinutes = index * 15,
+                systolic = data[offset].toInt() and 0xFF,
+                diastolic = data[offset + 1].toInt() and 0xFF,
+                bloodSugarRaw = data[offset + 2].toInt() and 0xFF,
+                stress = data[offset + 3].toInt() and 0xFF,
+                hrv = data[offset + 4].toInt() and 0xFF
+            )
+        }
+        return SxrEvent.AdvSensorHistory(baseEpochSeconds = baseEpochSeconds, records = records)
     }
 
     private fun parseBindNotify(data: ByteArray): SxrEvent {

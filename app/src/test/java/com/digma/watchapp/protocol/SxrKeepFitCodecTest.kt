@@ -80,7 +80,12 @@ class SxrKeepFitCodecTest {
         val hrStart = SxrKeepFitCodec.buildHeartRateStartPacket()
         assertEquals(0x14.toByte(), hrStart[0])
         assertEquals(0xB4.toByte(), hrStart[1])
-        assertEquals(0x01.toByte(), hrStart[5])
+        assertEquals(0x00.toByte(), hrStart[5])
+
+        val hrStartMode1 = SxrKeepFitCodec.buildHeartRateStartPacket(durationSeconds = 180, mode = 1)
+        assertEquals(0x14.toByte(), hrStartMode1[0])
+        assertEquals(0xB4.toByte(), hrStartMode1[1])
+        assertEquals(0x01.toByte(), hrStartMode1[5])
 
         val hrMode = SxrKeepFitCodec.buildHeartRateModePacket(referenceValue = 1L, mode = 1)
         assertEquals(0x14.toByte(), hrMode[0])
@@ -89,7 +94,11 @@ class SxrKeepFitCodecTest {
 
         val hrStop = SxrKeepFitCodec.buildHeartRateStopPacket()
         assertEquals(0x15.toByte(), hrStop[0])
-        assertEquals(0x01.toByte(), hrStop[5])
+        assertEquals(0x00.toByte(), hrStop[5])
+
+        val hrStopMode1 = SxrKeepFitCodec.buildHeartRateStopPacket(mode = 1)
+        assertEquals(0x15.toByte(), hrStopMode1[0])
+        assertEquals(0x01.toByte(), hrStopMode1[5])
 
         val spo2Start = SxrKeepFitCodec.buildSpO2StartPacket()
         assertEquals(0x23.toByte(), spo2Start[0])
@@ -160,20 +169,28 @@ class SxrKeepFitCodecTest {
     }
 
     @Test
-    fun `buildAutoHeartRatePacket encodes opcode 0x19 enabled flag and interval`() {
+    fun `buildAutoHeartRatePacket encodes official 8-byte SXR schedule layout`() {
         val enabled = SxrKeepFitCodec.buildAutoHeartRatePacket(enabled = true, intervalMinutes = 15)
         assertEquals(20, enabled.size)
         assertEquals(0x19.toByte(), enabled[0])
-        assertEquals(0x01.toByte(), enabled[1])
-        assertEquals(15.toByte(), enabled[2])
+        assertEquals(0x00.toByte(), enabled[1]) // start HH
+        assertEquals(0x00.toByte(), enabled[2]) // start MM
+        assertEquals(0x17.toByte(), enabled[3]) // end HH (23)
+        assertEquals(0x3B.toByte(), enabled[4]) // end MM (59)
+        assertEquals(0x01.toByte(), enabled[5]) // enabled
+        assertEquals(15.toByte(), enabled[6])   // interval minutes
+        assertEquals(0x01.toByte(), enabled[7]) // SDK constant
 
         val clamped = SxrKeepFitCodec.buildAutoHeartRatePacket(enabled = true, intervalMinutes = 2)
-        assertEquals(5.toByte(), clamped[2])
+        assertEquals(5.toByte(), clamped[6])
 
         val disabled = SxrKeepFitCodec.buildAutoHeartRatePacket(enabled = false, intervalMinutes = 60)
         assertEquals(0x19.toByte(), disabled[0])
-        assertEquals(0x00.toByte(), disabled[1])
-        assertEquals(0x00.toByte(), disabled[2])
+        assertEquals(0x17.toByte(), disabled[3])
+        assertEquals(0x3B.toByte(), disabled[4])
+        assertEquals(0x00.toByte(), disabled[5])
+        assertEquals(60.toByte(), disabled[6])
+        assertEquals(0x01.toByte(), disabled[7])
     }
 
     @Test
@@ -561,9 +578,15 @@ class SxrKeepFitCodecTest {
             SxrKeepFitCodec.parseIncomingPacket(modeEcho)
         )
 
-        // 0x16 HR history query & multi-sample / single-sample decode
-        val hrQuery = SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(0L)
-        assertEquals(SxrKeepFitCodec.CMD_HEART_RATE_HISTORY, hrQuery[0].toInt() and 0xFF)
+        // 0x16 HR history query uses 1-byte dayOffset
+        val hrQueryToday = SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(dayOffset = 0)
+        assertEquals(SxrKeepFitCodec.CMD_HEART_RATE_HISTORY, hrQueryToday[0].toInt() and 0xFF)
+        assertEquals(0.toByte(), hrQueryToday[1])
+        val hrQueryYesterday = SxrKeepFitCodec.buildHeartRateHistoryQueryPacket(dayOffset = 1)
+        assertEquals(1.toByte(), hrQueryYesterday[1])
+        val actQueryYesterday = SxrKeepFitCodec.buildActivityHistoryQueryPacket(dayOffset = 1)
+        assertEquals(SxrKeepFitCodec.CMD_ACTIVITY_HISTORY, actQueryYesterday[0].toInt() and 0xFF)
+        assertEquals(1.toByte(), actQueryYesterday[1])
         val hrHistory = ByteArray(20).apply {
             this[0] = 0x16
             putU32Le(this, 1, 1_700_000_000)
@@ -677,6 +700,102 @@ class SxrKeepFitCodecTest {
             SxrKeepFitCodec.SxrEvent.CommandAck(0x3E),
             SxrKeepFitCodec.parseIncomingPacket(ack3e)
         )
+    }
+
+    @Test
+    fun `parseHeartRateHistory decodes official 0x16 0xA0 blocks by averaging bytes 8-13 and 14-19`() {
+        val block = ByteArray(20).apply {
+            this[0] = 0x16
+            this[1] = 0xA0.toByte()
+            putU32Le(this, 2, 1_700_001_000)
+            this[6] = 0x63 // metadata (99) — MUST be skipped
+            this[7] = 0x55 // metadata (85) — MUST be skipped
+            // Window 1: 6 samples around 70 -> avg = 70
+            this[8] = 68; this[9] = 69; this[10] = 70; this[11] = 70; this[12] = 71; this[13] = 72
+            // Window 2: 4 valid samples + 2 zeros -> avg of valid (80, 82, 84, 86) = 83
+            this[14] = 80; this[15] = 0; this[16] = 82; this[17] = 84; this[18] = 0; this[19] = 86
+        }
+        assertEquals(
+            SxrKeepFitCodec.SxrEvent.HeartRateHistory(1_700_001_000L, listOf(70, 83)),
+            SxrKeepFitCodec.parseIncomingPacket(block)
+        )
+    }
+
+    @Test
+    fun `oxygen 0x40 and advanced sensor 0x55 history queries and parsers work`() {
+        val o2Query = SxrKeepFitCodec.buildOxygenHistoryQueryPacket(dayOffset = 2)
+        assertEquals(20, o2Query.size)
+        assertEquals(0x40.toByte(), o2Query[0])
+        assertEquals(2.toByte(), o2Query[1])
+
+        val o2Resp = ByteArray(20).apply {
+            this[0] = 0x40
+            putU32Le(this, 1, 1_700_002_000)
+            this[5] = 97
+            this[6] = 98
+            this[7] = 0
+        }
+        val parsedO2 = SxrKeepFitCodec.parseIncomingPacket(o2Resp) as SxrKeepFitCodec.SxrEvent.OxygenHistory
+        assertEquals(1_700_002_000L, parsedO2.baseEpochSeconds)
+        assertEquals(15, parsedO2.spo2Samples.size)
+        assertEquals(97, parsedO2.spo2Samples[0])
+        assertEquals(98, parsedO2.spo2Samples[1])
+
+        val advQuery = SxrKeepFitCodec.buildAdvSensorHistoryQueryPacket(dayOffset = 0)
+        assertEquals(20, advQuery.size)
+        assertEquals(0x55.toByte(), advQuery[0])
+        assertEquals(0.toByte(), advQuery[1])
+
+        val advResp = ByteArray(20).apply {
+            this[0] = 0x55
+            putU32Le(this, 1, 1_700_003_000)
+            // Record 0 (offset 0 min)
+            this[5] = 122; this[6] = 78; this[7] = 52; this[8] = 35; this[9] = 48
+            // Record 1 (offset 15 min)
+            this[10] = 118; this[11] = 76; this[12] = 50; this[13] = 28; this[14] = 54
+            // Record 2 (offset 30 min) — empty
+        }
+        val parsedAdv = SxrKeepFitCodec.parseIncomingPacket(advResp) as SxrKeepFitCodec.SxrEvent.AdvSensorHistory
+        assertEquals(1_700_003_000L, parsedAdv.baseEpochSeconds)
+        assertEquals(3, parsedAdv.records.size)
+        assertEquals(
+            SxrKeepFitCodec.SxrEvent.AdvSensorRecord(0, 122, 78, 52, 35, 48),
+            parsedAdv.records[0]
+        )
+        assertEquals(
+            SxrKeepFitCodec.SxrEvent.AdvSensorRecord(15, 118, 76, 50, 28, 54),
+            parsedAdv.records[1]
+        )
+    }
+
+    @Test
+    fun `combined sensor 0x24 parses sugar and hrv and rejects FF payloads`() {
+        val combined = ByteArray(20).apply {
+            this[0] = 0x24
+            this[1] = 75
+            this[2] = 119
+            this[3] = 79
+            this[4] = 98
+            this[5] = 22
+            this[6] = 31
+            this[7] = 51
+            this[8] = 44
+        }
+        assertEquals(
+            SxrKeepFitCodec.SxrEvent.SensorSnapshot(75, 119, 79, 98, 22, 31, 51, 44),
+            SxrKeepFitCodec.parseIncomingPacket(combined)
+        )
+
+        val rejected24 = ByteArray(20) { 0xFF.toByte() }.apply { this[0] = 0x24 }
+        assertEquals(SxrKeepFitCodec.SxrEvent.CommandError(0x24), SxrKeepFitCodec.parseIncomingPacket(rejected24))
+
+        val rejected3f = ByteArray(20) { 0xFF.toByte() }.apply { this[0] = 0x3F }
+        assertEquals(SxrKeepFitCodec.SxrEvent.CommandError(0x3F), SxrKeepFitCodec.parseIncomingPacket(rejected3f))
+
+        for (errOp in listOf(0x90, 0x96, 0xA6, 0xB9)) {
+            val pkt = ByteArray(20).apply { this[0] = errOp.toByte() }
+            assertEquals(SxrKeepFitCodec.SxrEvent.CommandError(errOp), SxrKeepFitCodec.parseIncomingPacket(pkt))
+        }
     }
 
     private fun decodeNullTerminatedUtf8(frame: ByteArray, offset: Int): String {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -583,47 +584,120 @@ fun DiagnosticSection(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Button(
-                        onClick = { viewModel.testHeartRateSxrMode() },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        onClick = { viewModel.testHeartRateSxrMode0() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                     ) {
-                        Text("HR 0x14", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                        Text("HR m0", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                    }
+
+                    Button(
+                        onClick = { viewModel.testHeartRateSxrMode() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("HR m1", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                    }
+
+                    Button(
+                        onClick = { viewModel.testCombinedPpgSxr(1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("23 m1", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
                     }
 
                     Button(
                         onClick = { viewModel.testCombinedPpgSxr(2) },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                     ) {
-                        Text("0x23", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                        Text("23 m2", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
                     }
 
                     Button(
                         onClick = { viewModel.testSpO2ModeSxr() },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                     ) {
-                        Text("0x3E", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
-                    }
-
-                    Button(
-                        onClick = { viewModel.queryHeartRateHistory() },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                    ) {
-                        Text("HR 0x16", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                        Text("3E", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
                     }
 
                     OutlinedButton(
                         onClick = { viewModel.stopHeartRate() },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
                     ) {
                         Text("Стоп", fontSize = 9.sp, color = MaterialTheme.colorScheme.error, maxLines = 1)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Command buttons row 4: Offline history & capability probes
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.queryHeartRateHistory() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("HR 16", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                    }
+
+                    Button(
+                        onClick = { viewModel.testOxygenHistoryQuery() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("O2 40", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                    }
+
+                    Button(
+                        onClick = { viewModel.testAdvSensorHistoryQuery() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("BP 55", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
+                    }
+
+                    Button(
+                        onClick = { viewModel.testBandFunctionQuery() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("Cap 20", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1)
                     }
                 }
 
@@ -666,6 +740,7 @@ fun DiagnosticSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .heightIn(min = 200.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF0F141C))
                         .padding(8.dp)

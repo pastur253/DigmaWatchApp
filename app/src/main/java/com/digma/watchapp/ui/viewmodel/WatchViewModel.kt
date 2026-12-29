@@ -158,16 +158,32 @@ class WatchViewModel : ViewModel() {
         return bleManager.testFindWatchPadded()
     }
 
+    fun testHeartRateSxrMode0(): Boolean {
+        return bleManager.testHeartRateSxrMode0()
+    }
+
     fun testHeartRateSxrMode(): Boolean {
         return bleManager.testHeartRateSxrMode()
     }
 
-    fun testCombinedPpgSxr(mode: Int = 2): Boolean {
+    fun testCombinedPpgSxr(mode: Int = 1): Boolean {
         return bleManager.testCombinedPpgSxr(mode)
     }
 
     fun testSpO2ModeSxr(): Boolean {
         return bleManager.testSpO2ModeSxr(true)
+    }
+
+    fun testBandFunctionQuery(): Boolean {
+        return bleManager.testBandFunctionQuery()
+    }
+
+    fun testOxygenHistoryQuery(): Boolean {
+        return bleManager.testOxygenHistoryQuery()
+    }
+
+    fun testAdvSensorHistoryQuery(): Boolean {
+        return bleManager.testAdvSensorHistoryQuery()
     }
 
     fun stopHeartRate(): Boolean {
